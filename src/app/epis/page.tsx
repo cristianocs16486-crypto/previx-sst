@@ -11,6 +11,7 @@ export default function EpisPage() {
   const [assinaturaOk, setAssinaturaOk] = useState(false);
   const [confirmo, setConfirmo] = useState(false);
   const [salvando, setSalvando] = useState(false);
+  
   const [msg, setMsg] = useState("");
 
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -22,6 +23,14 @@ export default function EpisPage() {
     pinVerificado || webauthnOk || assinaturaOk;
 
   const podeSalvar = temUmaAssinatura && confirmo && !salvando;
+  console.log({
+  pinVerificado,
+  webauthnOk,
+  assinaturaOk,
+  confirmo,
+  temUmaAssinatura,
+  podeSalvar,
+});
 
   const tipoUsado = pinVerificado
     ? "PIN"

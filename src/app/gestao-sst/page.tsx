@@ -1,24 +1,8 @@
-import type { Metadata } from "next";
 import Image from "next/image";
 
 const siteUrl = "https://previx-sst.vercel.app";
 const whatsappUrl =
   "https://wa.me/5582994145622?text=Ol%C3%A1%2C%20quero%20conhecer%20o%20PREVIX%20SST.";
-
-export const metadata: Metadata = {
-  title: "Sistema de Gestão de SST em Maceió",
-  description:
-    "Conheça o PREVIX SST, sistema para organizar funcionários, EPIs, extintores, inspeções, documentos, exames e prazos de segurança do trabalho em Maceió e região.",
-  alternates: { canonical: "/gestao-sst" },
-  openGraph: {
-    type: "website",
-    locale: "pt_BR",
-    url: `${siteUrl}/gestao-sst`,
-    title: "Sistema de Gestão de SST em Maceió | PREVIX SST",
-    description:
-      "Organize informações e rotinas de segurança do trabalho em um só lugar. Atendimento em Maceió e região.",
-  },
-};
 
 const structuredData = {
   "@context": "https://schema.org",
@@ -40,9 +24,15 @@ const structuredData = {
       name: "PREVIX SST",
       applicationCategory: "BusinessApplication",
       operatingSystem: "Web",
+      inLanguage: "pt-BR",
       url: `${siteUrl}/gestao-sst`,
       description:
-        "Plataforma web de gestão de SST para organizar funcionários, EPIs, extintores, inspeções, documentos, exames, riscos e relatórios.",
+        "Programa de gestão de SST online para organizar funcionários, EPIs, extintores, inspeções, documentos, exames, riscos e relatórios.",
+      featureList: [
+        "Organização de funcionários e entregas de EPI",
+        "Acompanhamento de inspeções e extintores",
+        "Gestão de documentos, exames e prazos",
+      ],
     },
   ],
 };
@@ -107,14 +97,13 @@ export default function GestaoSstPage() {
             Gestão de Segurança e Saúde no Trabalho
           </p>
           <h1 className="max-w-3xl text-4xl font-black leading-tight text-slate-900 md:text-6xl">
-            Organize a gestão de SST da sua empresa em um só lugar
+            Programa de gestão de SST para organizar as rotinas da sua empresa
           </h1>
           <p className="mt-6 max-w-2xl text-lg leading-8 text-slate-600">
-            O PREVIX SST é uma plataforma web para gestão e organização das
-            informações de Segurança e Saúde no Trabalho. Em vez de espalhar
-            registros em diferentes arquivos, sua empresa pode reunir dados da
-            equipe, EPIs, inspeções, documentos, exames e prazos em um painel.
-            Atendimento em Maceió e região.
+            O PREVIX SST é um programa de gestão de SST online (software) para
+            centralizar informações de Segurança e Saúde no Trabalho. Organize
+            dados da equipe, EPIs, inspeções, documentos, exames e prazos em um
+            painel, com atendimento em Maceió e região.
           </p>
           <div className="mt-8 flex flex-wrap gap-3">
             <a
@@ -158,7 +147,7 @@ export default function GestaoSstPage() {
             O que é o PREVIX?
           </p>
           <h2 className="mt-3 text-3xl font-black text-slate-900 md:text-4xl">
-            Um sistema para centralizar a rotina de SST da empresa
+            Um programa de gestão de SST para acompanhar os registros da empresa
           </h2>
           <p className="mt-5 text-lg leading-8 text-slate-600">
             PREVIX SST é um sistema de gestão de segurança do trabalho que

@@ -6,11 +6,11 @@ const pageUrl = "https://previx-sst.vercel.app/gestao-sst";
 
 export const metadata: Metadata = {
   title: {
-    absolute: "Sistema de Gestão SST | Controle de EPI e Segurança do Trabalho - PREVIX",
+    absolute: "Programa de Gestão de SST Online | PREVIX SST",
   },
 
   description:
-    "Conheça o PREVIX SST, sistema de gestão de Segurança e Saúde no Trabalho. Organize EPIs, inspeções, extintores, documentos, exames e prazos em uma única plataforma.",
+    "Conheça o PREVIX, programa de gestão de SST online para organizar funcionários, EPIs, inspeções, exames, documentos e prazos em uma plataforma.",
 
   alternates: {
     canonical: pageUrl,
@@ -30,16 +30,16 @@ export const metadata: Metadata = {
     locale: "pt_BR",
     url: pageUrl,
     siteName: "PREVIX SST",
-    title: "PREVIX SST | Sistema de Gestão de Segurança do Trabalho",
+    title: "Programa de Gestão de SST Online | PREVIX SST",
     description:
-      "Simplifique a gestão de SST da sua empresa. Controle EPIs, documentos, inspeções e prazos em uma única plataforma.",
+      "Programa de gestão de SST para organizar funcionários, EPIs, inspeções, exames, documentos e prazos. Conheça o PREVIX.",
   },
 
   twitter: {
     card: "summary_large_image",
-    title: "PREVIX SST | Gestão de SST",
+    title: "Programa de Gestão de SST Online | PREVIX SST",
     description:
-      "Conheça uma plataforma para organizar a gestão de Segurança e Saúde no Trabalho.",
+      "Conheça o PREVIX, software para organizar rotinas e informações de Segurança e Saúde no Trabalho.",
   },
 };
 

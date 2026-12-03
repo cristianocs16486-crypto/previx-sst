@@ -13,11 +13,12 @@ function isUuid(value: unknown): value is string {
 export async function POST(request: NextRequest) {
   try {
     const body = await request.json();
-    if (!isUuid(body.companyId) || !isUuid(body.employeeId) || typeof body.pin !== "string" || !/^\d{4}$/.test(body.pin)) {
+    if (!isUuid(body.companyId) || !isUuid(body.employeeId)
+      || (body.pin !== undefined && (typeof body.pin !== "string" || !/^\d{4}$/.test(body.pin)))) {
       return NextResponse.json({ error: "Empresa, funcionário ou PIN inválido." }, { status: 400 });
     }
 
-    const context = await getEmployeeContext(request, body.companyId, body.employeeId, body.pin);
+    let context = await getEmployeeContext(request, body.companyId, body.employeeId);
     const { rpID } = getWebAuthnConfig(request);
     const { data: credentials, error: credentialError } = await context.admin
       .from("previx_webauthn_credentials")
@@ -28,6 +29,15 @@ export async function POST(request: NextRequest) {
 
     const existing = credentials || [];
     const purpose = existing.length ? "authentication" : "registration";
+    if (purpose === "registration") {
+      if (typeof body.pin !== "string") {
+        return NextResponse.json({
+          error: "Este funcionário ainda não cadastrou um autenticador. Informe o PIN para fazer o primeiro cadastro; nas próximas entregas o autenticador poderá ser usado sozinho.",
+          requiresPin: true,
+        }, { status: 409 });
+      }
+      context = await getEmployeeContext(request, body.companyId, body.employeeId, body.pin);
+    }
     const options = purpose === "registration"
       ? await generateRegistrationOptions({
           rpName: "PREVIX SST",

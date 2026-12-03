@@ -24,6 +24,8 @@ type Empresa = {
   status?: "Ativa" | "Inativa";
 };
 
+type MetodoConfirmacaoEpi = "pin" | "webauthn" | "assinatura";
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -244,6 +246,18 @@ const CAMPOS: Record<Categoria, { chave: string; rotulo: string; tipo?: string; 
 };
 
 const INPUT_CLASS = "w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm outline-none focus:border-teal-600 focus:ring-2 focus:ring-teal-100";
+const EXTENSOES_DOCUMENTOS = ["pdf", "png", "jpg", "jpeg", "webp", "doc", "docx", "xls", "xlsx"];
+const TIPOS_DOCUMENTOS: Record<string, string> = {
+  pdf: "application/pdf",
+  png: "image/png",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  webp: "image/webp",
+  doc: "application/msword",
+  docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  xls: "application/vnd.ms-excel",
+  xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+};
 
 const CATALOGO_EPIS = [
   { codigo: "C", nome: "Capacete de segurança", icone: "⛑️" },
@@ -568,6 +582,8 @@ export default function Dashboard({ usuario, onSair }: { usuario: Profile; onSai
     data_entrega: dataHoje(),
   });
   const [pinConfirmacao, setPinConfirmacao] = useState("");
+  const [metodoConfirmacaoEpi, setMetodoConfirmacaoEpi] = useState<MetodoConfirmacaoEpi>("pin");
+  const [nomeDigitadoAssinatura, setNomeDigitadoAssinatura] = useState("");
   const [consentimento, setConsentimento] = useState(false);
   const [assinaturaFeita, setAssinaturaFeita] = useState(false);
   const [pinVerificado, setPinVerificado] = useState(false);
@@ -575,6 +591,7 @@ export default function Dashboard({ usuario, onSair }: { usuario: Profile; onSai
   const [coletandoBiometria, setColetandoBiometria] = useState(false);
   const [webAuthnToken, setWebAuthnToken] = useState("");
   const [webAuthnVerificadoEm, setWebAuthnVerificadoEm] = useState("");
+  const [arquivoNotaFiscalEpi, setArquivoNotaFiscalEpi] = useState<File | null>(null);
   const [arquivoDocumento, setArquivoDocumento] = useState<File | null>(null);
   const [catalogoEpiAberto, setCatalogoEpiAberto] = useState(false);
 
@@ -792,11 +809,14 @@ export default function Dashboard({ usuario, onSair }: { usuario: Profile; onSai
   function abrirNovo() {
     if (categoria === "inicio" || categoria === "empresas") return;
     setArquivoDocumento(null);
+    setArquivoNotaFiscalEpi(null);
     if (categoria === "epis") {
       setEntregaEpi({ employeeId: "", nome: "", ca: "", tipo: "", quantidade: "1", data_entrega: dataHoje() });
       setBuscaFuncionarioEpi("");
       setListaFuncionariosEpiAberta(false);
       setPinConfirmacao("");
+      setMetodoConfirmacaoEpi("pin");
+      setNomeDigitadoAssinatura("");
       setConsentimento(false);
       setAssinaturaFeita(false);
       setPinVerificado(false);
@@ -893,27 +913,15 @@ export default function Dashboard({ usuario, onSair }: { usuario: Profile; onSai
     let novoArquivoPath: string | null = null;
     if (categoria === "documentos" && arquivoDocumento) {
       const extensao = arquivoDocumento.name.split(".").pop()?.toLowerCase() || "";
-      const extensoesPermitidas = ["pdf", "png", "jpg", "jpeg", "webp", "doc", "docx", "xls", "xlsx"];
-      if (!extensoesPermitidas.includes(extensao) || arquivoDocumento.size > 20 * 1024 * 1024) {
+      if (!EXTENSOES_DOCUMENTOS.includes(extensao) || arquivoDocumento.size > 20 * 1024 * 1024) {
         setErro("Selecione PDF, imagem, Word ou Excel de até 20 MB.");
         setSalvando(false);
         return;
       }
       novoArquivoPath = `${empresaAtual.id}/${crypto.randomUUID()}.${extensao}`;
-      const tiposPorExtensao: Record<string, string> = {
-        pdf: "application/pdf",
-        png: "image/png",
-        jpg: "image/jpeg",
-        jpeg: "image/jpeg",
-        webp: "image/webp",
-        doc: "application/msword",
-        docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-        xls: "application/vnd.ms-excel",
-        xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-      };
       const { error: uploadError } = await supabase.storage
         .from("previx-documents")
-        .upload(novoArquivoPath, arquivoDocumento, { contentType: arquivoDocumento.type || tiposPorExtensao[extensao], upsert: false });
+        .upload(novoArquivoPath, arquivoDocumento, { contentType: arquivoDocumento.type || TIPOS_DOCUMENTOS[extensao], upsert: false });
       if (uploadError) {
         setErro(`Não foi possível enviar o documento: ${uploadError.message}. Verifique se a migration de documentos foi aplicada.`);
         setSalvando(false);
@@ -1056,8 +1064,8 @@ export default function Dashboard({ usuario, onSair }: { usuario: Profile; onSai
 
   async function coletarAutenticador() {
     const funcionario = registros.funcionarios.find(item => item.id === entregaEpi.employeeId);
-    if (!empresaAtual || !funcionario || !pinVerificado) {
-      setErro("Verifique primeiro o PIN do funcionário.");
+    if (!empresaAtual || !funcionario) {
+      setErro("Selecione o funcionário antes de autenticar o dispositivo.");
       return;
     }
     if (!window.isSecureContext || !navigator.credentials) {
@@ -1071,10 +1079,15 @@ export default function Dashboard({ usuario, onSair }: { usuario: Profile; onSai
       const { data: { session }, error: sessionError } = await supabase.auth.getSession();
       if (sessionError || !session) throw new Error("Sessão expirada. Entre novamente no PREVIX.");
 
+      const pinParaCadastro = pinConfirmacao.trim();
       const optionsResponse = await fetch("/api/webauthn/options", {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${session.access_token}` },
-        body: JSON.stringify({ companyId: empresaAtual.id, employeeId: funcionario.id, pin: pinConfirmacao }),
+        body: JSON.stringify({
+          companyId: empresaAtual.id,
+          employeeId: funcionario.id,
+          ...(pinParaCadastro ? { pin: pinParaCadastro } : {}),
+        }),
       });
       const optionsResult = await optionsResponse.json();
       if (!optionsResponse.ok) throw new Error(optionsResult.error || "Não foi possível iniciar o autenticador.");
@@ -1088,7 +1101,6 @@ export default function Dashboard({ usuario, onSair }: { usuario: Profile; onSai
         body: JSON.stringify({
           companyId: empresaAtual.id,
           employeeId: funcionario.id,
-          pin: pinConfirmacao,
           challengeId: optionsResult.challengeId,
           response: credential,
         }),
@@ -1144,16 +1156,17 @@ export default function Dashboard({ usuario, onSair }: { usuario: Profile; onSai
       setErro("Informe o EPI entregue.");
       return;
     }
-    if (!pinVerificado) {
+    if (metodoConfirmacaoEpi === "pin" && !pinVerificado) {
       setErro("Verifique o PIN do funcionário antes de continuar.");
       return;
     }
-    if (!webAuthnToken) {
+    if (metodoConfirmacaoEpi === "webauthn" && !webAuthnToken) {
       setErro("Conclua a autenticação local do dispositivo antes de continuar.");
       return;
     }
-    if (!assinaturaFeita) {
-      setErro("Solicite a assinatura do funcionário no campo de assinatura.");
+    if (metodoConfirmacaoEpi === "assinatura"
+      && (!assinaturaFeita || nomeDigitadoAssinatura.trim().toLocaleLowerCase("pt-BR") !== funcionario.nome.trim().toLocaleLowerCase("pt-BR"))) {
+      setErro("O funcionário deve assinar e digitar o próprio nome completo como está cadastrado.");
       return;
     }
     if (!consentimento) {
@@ -1165,6 +1178,30 @@ export default function Dashboard({ usuario, onSair }: { usuario: Profile; onSai
     setErro("");
     setMensagem("");
 
+    const imagemAssinatura = metodoConfirmacaoEpi === "assinatura"
+      ? assinaturaCanvas.current?.toDataURL("image/png")
+      : undefined;
+    let arquivoNotaFiscalPath: string | null = null;
+    if (arquivoNotaFiscalEpi) {
+      const extensao = arquivoNotaFiscalEpi.name.split(".").pop()?.toLowerCase() || "";
+      if (!EXTENSOES_DOCUMENTOS.includes(extensao) || arquivoNotaFiscalEpi.size > 20 * 1024 * 1024) {
+        setErro("Selecione uma nota fiscal em PDF, imagem, Word ou Excel de até 20 MB.");
+        setSalvando(false);
+        return;
+      }
+      arquivoNotaFiscalPath = `${empresaAtual.id}/${crypto.randomUUID()}.${extensao}`;
+      const { error: uploadError } = await supabase.storage
+        .from("previx-documents")
+        .upload(arquivoNotaFiscalPath, arquivoNotaFiscalEpi, {
+          contentType: arquivoNotaFiscalEpi.type || TIPOS_DOCUMENTOS[extensao],
+          upsert: false,
+        });
+      if (uploadError) {
+        setErro(`Não foi possível anexar a nota fiscal: ${uploadError.message}. Verifique se a migration de documentos foi aplicada.`);
+        setSalvando(false);
+        return;
+      }
+    }
     const payload = {
       nome: entregaEpi.nome.trim(),
       ca: entregaEpi.ca.trim(),
@@ -1174,31 +1211,53 @@ export default function Dashboard({ usuario, onSair }: { usuario: Profile; onSai
       funcionario: funcionario.nome,
       empresa_id: empresaAtual.id,
       empresa: empresaAtual.nome,
-      pinVerificado: true,
-      biometria: { metodo: "WebAuthn", verificado_em: webAuthnVerificadoEm },
-      assinaturaImg: assinaturaCanvas.current?.toDataURL("image/png"),
+      metodoConfirmacao: metodoConfirmacaoEpi,
+      nomeDigitado: metodoConfirmacaoEpi === "assinatura" ? nomeDigitadoAssinatura.trim() : undefined,
+      pinVerificado: metodoConfirmacaoEpi === "pin",
+      ...(metodoConfirmacaoEpi === "webauthn" ? { biometria: { metodo: "WebAuthn", verificado_em: webAuthnVerificadoEm } } : {}),
+      ...(imagemAssinatura ? { assinaturaImg: imagemAssinatura } : {}),
+      ...(arquivoNotaFiscalEpi && arquivoNotaFiscalPath ? {
+        arquivo: arquivoNotaFiscalEpi.name,
+        arquivo_path: arquivoNotaFiscalPath,
+        arquivo_tipo: arquivoNotaFiscalEpi.type || TIPOS_DOCUMENTOS[arquivoNotaFiscalEpi.name.split(".").pop()?.toLowerCase() || ""],
+        arquivo_tamanho: arquivoNotaFiscalEpi.size,
+      } : {}),
     };
     const { data: recordId, error } = await supabase.rpc("previx_create_epi_delivery", {
       p_company_id: empresaAtual.id,
       p_employee_id: funcionario.id,
-      p_employee_pin: pinConfirmacao.trim(),
+      p_employee_pin: metodoConfirmacaoEpi === "pin" ? pinConfirmacao.trim() : "",
       p_payload: payload,
-      p_hand_signature: assinaturaCanvas.current?.toDataURL("image/png"),
+      p_hand_signature: imagemAssinatura || null,
       p_consent: consentimento,
-      p_biometric_token: webAuthnToken,
+      p_biometric_token: metodoConfirmacaoEpi === "webauthn" ? webAuthnToken : null,
     });
     if (error) {
-      setErro(`Não foi possível registrar a entrega: ${error.message}`);
+      let falhaLimpeza = "";
+      if (arquivoNotaFiscalPath) {
+        const { error: cleanupError } = await supabase.storage.from("previx-documents").remove([arquivoNotaFiscalPath]);
+        if (cleanupError) falhaLimpeza = ` A nota fiscal enviada também não pôde ser removida: ${cleanupError.message}`;
+      }
+      setErro(`Não foi possível registrar a entrega: ${error.message}.${falhaLimpeza}`);
       setSalvando(false);
       return;
     }
     if (!recordId) {
-      setErro("PIN incorreto. A entrega não foi registrada.");
+      let falhaLimpeza = "";
+      if (arquivoNotaFiscalPath) {
+        const { error: cleanupError } = await supabase.storage.from("previx-documents").remove([arquivoNotaFiscalPath]);
+        if (cleanupError) falhaLimpeza = ` A nota fiscal enviada também não pôde ser removida: ${cleanupError.message}`;
+      }
+      setErro(`A validação não foi aceita; a entrega não foi registrada.${falhaLimpeza}`);
       setSalvando(false);
       return;
     }
     setModal(false);
     setPinConfirmacao("");
+    setArquivoNotaFiscalEpi(null);
+    setNomeDigitadoAssinatura("");
+    setConsentimento(false);
+    setAssinaturaFeita(false);
     setPinVerificado(false);
     setWebAuthnToken("");
     setWebAuthnVerificadoEm("");
@@ -1206,7 +1265,8 @@ export default function Dashboard({ usuario, onSair }: { usuario: Profile; onSai
     if (!registrosAtualizados?.epis.some(registro => registro.id === recordId)) {
       setErro("O Supabase confirmou a entrega, mas ela não apareceu na lista atualizada. Não repita o registro antes de atualizar a lista.");
     } else {
-      setMensagem(`Entrega registrada para ${funcionario.nome} com PIN, autenticador WebAuthn e assinatura.`);
+      const metodoUsado = metodoConfirmacaoEpi === "pin" ? "PIN" : metodoConfirmacaoEpi === "webauthn" ? "autenticador do dispositivo" : "assinatura manuscrita";
+      setMensagem(`Entrega registrada para ${funcionario.nome} com validação por ${metodoUsado}.`);
     }
     setSalvando(false);
   }
@@ -1479,7 +1539,16 @@ export default function Dashboard({ usuario, onSair }: { usuario: Profile; onSai
     const assinatura = typeof registro.assinaturaImg === "string"
       && /^data:image\/png;base64,[A-Za-z0-9+/]+={0,2}$/.test(registro.assinaturaImg)
       ? `<img class="signature-image" src="${escaparHtml(registro.assinaturaImg)}" alt="Assinatura do funcionário">`
-      : "<p>Assinatura não disponível.</p>";
+      : "";
+    const metodoConfirmacao = registro.assinatura?.metodo === "pin"
+      ? "PIN do funcionário"
+      : registro.assinatura?.metodo === "webauthn"
+        ? "Autenticador do dispositivo (WebAuthn)"
+        : registro.assinatura?.metodo === "assinatura" || registro.assinatura?.metodo === "punho"
+          ? "Assinatura manuscrita"
+          : registro.assinatura?.metodo === "pin_biometria_assinatura"
+            ? "PIN, autenticador do dispositivo e assinatura manuscrita"
+            : escaparHtml(formatarValorRelatorio(registro.assinatura?.metodo));
     const urlLogo = escaparHtml(new URL("/logo.png", window.location.origin).toString());
     const dataEmissao = new Date().toLocaleString("pt-BR");
     const nomeFuncionario = escaparHtml(formatarValorRelatorio(registro.funcionario));
@@ -1493,17 +1562,16 @@ export default function Dashboard({ usuario, onSair }: { usuario: Profile; onSai
           <div class="field">Tipo / modelo<strong>${escaparHtml(formatarValorRelatorio(registro.tipo))}</strong></div>
           <div class="field">Quantidade<strong>${escaparHtml(formatarValorRelatorio(registro.quantidade))}</strong></div>
           <div class="field">Data da entrega<strong>${escaparHtml(formatarData(String(registro.data_entrega || "")))}</strong></div>
+          ${registro.arquivo ? `<div class="field">Nota fiscal anexada<strong>${escaparHtml(formatarValorRelatorio(registro.arquivo))}</strong></div>` : ""}
         </div>
       </section>
       <section class="section">
         <div class="section-heading"><div><p class="eyebrow">VALIDAÇÃO DO RECEBIMENTO</p><h2>Confirmações registradas</h2></div></div>
         <div class="confirmation">
-          <div class="check"><strong>PIN do funcionário</strong>${registro.pinVerificado === true ? "Verificado" : "Não registrado como verificado"}</div>
-          <div class="check"><strong>Autenticador do dispositivo</strong>WebAuthn · ${escaparHtml(formatarValorRelatorio(registro.biometria?.verificado_em))}</div>
+          <div class="check"><strong>Forma de validação</strong>${escaparHtml(metodoConfirmacao)}</div>
           <div class="check"><strong>Recebimento</strong>${registro.assinatura?.consentimento === true ? "Confirmado" : "Não confirmado"}</div>
         </div>
         ${assinatura}
-        <div class="signature-line"><strong>${nomeFuncionario}</strong>Assinatura do funcionário</div>
       </section>
       <section class="section references">
         <div class="section-heading"><div><p class="eyebrow">BASE LEGAL E NORMATIVA</p><h2>Referências normativas relacionadas</h2></div></div>
@@ -2220,15 +2288,15 @@ export default function Dashboard({ usuario, onSair }: { usuario: Profile; onSai
                                 if (valor === undefined || valor === null || valor === "") return null;
                                 return <p key={campo.chave}><span className="font-semibold text-slate-500">{campo.rotulo}:</span> {String(valor)}</p>;
                               })}
-                              {categoria === "documentos" && registro.arquivo && (
+                              {(categoria === "documentos" || categoria === "epis") && registro.arquivo && (
                                 <button type="button" onClick={() => void abrirDocumento(registro)} className="text-left font-bold text-teal-700 underline">
-                                  📎 Abrir arquivo: {registro.arquivo}
+                                  📎 {categoria === "epis" ? "Nota fiscal de compra" : "Abrir arquivo"}: {registro.arquivo}
                                 </button>
                               )}
                               {categoria === "epis" && registro.assinatura && (
                                 <>
                                   <p className="font-semibold text-teal-800">
-                                    Confirmação: {registro.assinatura.metodo === "pin_biometria_assinatura" ? "PIN + verificação WebAuthn + Assinatura" : registro.assinatura.metodo === "pin" ? "PIN" : registro.assinatura.metodo === "digitada" ? "Assinatura digitada + PIN" : registro.assinatura.metodo === "punho" ? "Assinatura manuscrita" : "Sem confirmação verificável"}
+                                    Confirmação: {registro.assinatura.metodo === "pin_biometria_assinatura" ? "PIN + verificação WebAuthn + assinatura manuscrita" : registro.assinatura.metodo === "pin" ? "PIN" : registro.assinatura.metodo === "webauthn" ? "Autenticador do dispositivo" : registro.assinatura.metodo === "assinatura" || registro.assinatura.metodo === "punho" ? "Assinatura manuscrita" : registro.assinatura.metodo === "digitada" ? "Assinatura digitada + PIN" : "Sem confirmação verificável"}
                                     {registro.assinatura.confirmado_em ? ` · ${new Date(registro.assinatura.confirmado_em).toLocaleString("pt-BR")}` : ""}
                                   </p>
                                   {typeof (registro.assinaturaImg || registro.assinatura.imagem) === "string" && /^data:image\/png;base64,[A-Za-z0-9+/]+={0,2}$/.test(registro.assinaturaImg || registro.assinatura.imagem) && (
@@ -2267,14 +2335,14 @@ export default function Dashboard({ usuario, onSair }: { usuario: Profile; onSai
                     required
                     value={buscaFuncionarioEpi}
                     onFocus={() => setListaFuncionariosEpiAberta(true)}
-                    onChange={event => { setBuscaFuncionarioEpi(event.target.value); setEntregaEpi(atual => ({ ...atual, employeeId: "" })); setPinVerificado(false); setWebAuthnToken(""); setWebAuthnVerificadoEm(""); limparAssinatura(); setListaFuncionariosEpiAberta(true); }}
+                    onChange={event => { setBuscaFuncionarioEpi(event.target.value); setEntregaEpi(atual => ({ ...atual, employeeId: "" })); setPinVerificado(false); setWebAuthnToken(""); setWebAuthnVerificadoEm(""); setNomeDigitadoAssinatura(""); limparAssinatura(); setListaFuncionariosEpiAberta(true); }}
                     placeholder="Digite nome ou CPF"
                     className={`${INPUT_CLASS} mt-1`}
                   />
                   {listaFuncionariosEpiAberta && (
                     <div className="absolute left-0 right-0 top-full z-30 mt-1 max-h-48 overflow-y-auto rounded-xl border border-slate-200 bg-white p-1 shadow-xl">
                       {funcionariosSugeridos.length ? funcionariosSugeridos.map(funcionario => (
-                        <button key={funcionario.id} type="button" onMouseDown={event => event.preventDefault()} onClick={() => { setEntregaEpi(atual => ({ ...atual, employeeId: funcionario.id })); setBuscaFuncionarioEpi(`${funcionario.nome}${funcionario.cpf ? ` · ${funcionario.cpf}` : ""}`); setPinConfirmacao(""); setPinVerificado(false); setWebAuthnToken(""); setWebAuthnVerificadoEm(""); limparAssinatura(); setListaFuncionariosEpiAberta(false); }} className="block w-full rounded-lg px-3 py-2 text-left text-sm hover:bg-teal-50">
+                        <button key={funcionario.id} type="button" onMouseDown={event => event.preventDefault()} onClick={() => { setEntregaEpi(atual => ({ ...atual, employeeId: funcionario.id })); setBuscaFuncionarioEpi(`${funcionario.nome}${funcionario.cpf ? ` · ${funcionario.cpf}` : ""}`); setPinConfirmacao(""); setPinVerificado(false); setWebAuthnToken(""); setWebAuthnVerificadoEm(""); setNomeDigitadoAssinatura(""); limparAssinatura(); setListaFuncionariosEpiAberta(false); }} className="block w-full rounded-lg px-3 py-2 text-left text-sm hover:bg-teal-50">
                           <span className="font-bold">{funcionario.nome}</span>{funcionario.cpf && <span className="ml-2 text-slate-500">{funcionario.cpf}</span>}
                         </button>
                       )) : <p className="p-3 text-xs text-slate-500">Nenhum funcionário encontrado.</p>}
@@ -2326,48 +2394,96 @@ export default function Dashboard({ usuario, onSair }: { usuario: Profile; onSai
                 </label>
               </div>
               <fieldset className="mt-4 rounded-xl border border-slate-200 p-4">
-                <legend className="px-1 text-sm font-bold text-slate-700">2. Verificar PIN</legend>
-                <label className="block text-xs font-bold text-slate-600">PIN de 4 dígitos
-                  <input required inputMode="numeric" autoComplete="off" maxLength={4} pattern="[0-9]{4}" value={pinConfirmacao} onChange={event => { setPinConfirmacao(event.target.value.replace(/\D/g, "").slice(0, 4)); setPinVerificado(false); setWebAuthnToken(""); setWebAuthnVerificadoEm(""); }} className={`${INPUT_CLASS} mt-1`} />
-                </label>
-                <button type="button" onClick={() => void verificarPinEntrega()} disabled={verificandoPin || !entregaEpi.employeeId || pinConfirmacao.length !== 4} className="mt-2 rounded-lg bg-teal-700 px-4 py-2 text-sm font-bold text-white disabled:opacity-50">
-                  {verificandoPin ? "Verificando..." : "Verificar PIN"}
-                </button>
-                {pinVerificado && <p role="status" className="mt-2 text-sm font-bold text-green-700">PIN verificado no Supabase.</p>}
+                <legend className="px-1 text-sm font-bold text-slate-700">2. Escolha uma forma de validação</legend>
+                <div className="grid gap-2 sm:grid-cols-3">
+                  {([
+                    ["pin", "PIN do funcionário"],
+                    ["webauthn", "Autenticador do dispositivo"],
+                    ["assinatura", "Assinatura manuscrita"],
+                  ] as const).map(([metodo, rotulo]) => (
+                    <label key={metodo} className={`flex cursor-pointer items-start gap-2 rounded-lg border p-3 text-xs font-semibold ${metodoConfirmacaoEpi === metodo ? "border-teal-600 bg-teal-50 text-teal-900" : "border-slate-200 text-slate-600"}`}>
+                      <input
+                        type="radio"
+                        name="metodoConfirmacaoEpi"
+                        value={metodo}
+                        checked={metodoConfirmacaoEpi === metodo}
+                        onChange={() => {
+                          setMetodoConfirmacaoEpi(metodo);
+                          setPinConfirmacao("");
+                          setPinVerificado(false);
+                          setWebAuthnToken("");
+                          setWebAuthnVerificadoEm("");
+                          setNomeDigitadoAssinatura("");
+                          limparAssinatura();
+                        }}
+                      />
+                      {rotulo}
+                    </label>
+                  ))}
+                </div>
+                {metodoConfirmacaoEpi === "pin" && (
+                  <>
+                    <label className="mt-3 block text-xs font-bold text-slate-600">PIN de 4 dígitos
+                      <input required inputMode="numeric" autoComplete="off" maxLength={4} pattern="[0-9]{4}" value={pinConfirmacao} onChange={event => { setPinConfirmacao(event.target.value.replace(/\D/g, "").slice(0, 4)); setPinVerificado(false); }} className={`${INPUT_CLASS} mt-1`} />
+                    </label>
+                    <button type="button" onClick={() => void verificarPinEntrega()} disabled={verificandoPin || !entregaEpi.employeeId || pinConfirmacao.length !== 4} className="mt-2 rounded-lg bg-teal-700 px-4 py-2 text-sm font-bold text-white disabled:opacity-50">
+                      {verificandoPin ? "Verificando..." : "Verificar PIN"}
+                    </button>
+                    {pinVerificado && <p role="status" className="mt-2 text-sm font-bold text-green-700">PIN verificado no Supabase.</p>}
+                  </>
+                )}
+                {metodoConfirmacaoEpi === "webauthn" && (
+                  <>
+                    <label className="mt-3 block text-xs font-bold text-slate-600">PIN para primeiro cadastro do autenticador (se solicitado)
+                      <input inputMode="numeric" autoComplete="off" maxLength={4} pattern="[0-9]{4}" value={pinConfirmacao} onChange={event => setPinConfirmacao(event.target.value.replace(/\D/g, "").slice(0, 4))} className={`${INPUT_CLASS} mt-1`} />
+                    </label>
+                    <button type="button" onClick={() => void coletarAutenticador()} disabled={!entregaEpi.employeeId || coletandoBiometria || !!webAuthnToken} className="mt-2 rounded-lg bg-teal-700 px-4 py-2 text-sm font-bold text-white disabled:opacity-50">
+                      {coletandoBiometria ? "Aguardando dispositivo..." : webAuthnToken ? "Autenticador verificado" : "Autenticar neste dispositivo"}
+                    </button>
+                    {webAuthnVerificadoEm && <p role="status" className="mt-2 text-sm font-bold text-green-700">Verificação local WebAuthn confirmada · {new Date(webAuthnVerificadoEm).toLocaleString("pt-BR")}</p>}
+                    <p className="mt-2 text-xs text-slate-500">Depois do cadastro inicial, o autenticador pode validar a entrega sozinho. A verificação é criptográfica no servidor.</p>
+                  </>
+                )}
+                {metodoConfirmacaoEpi === "assinatura" && (
+                  <>
+                    <p className="text-xs text-slate-500">Assine usando o dedo, caneta ou mouse.</p>
+                    <label className="mt-3 block text-xs font-bold text-slate-600">Digite o nome completo do funcionário
+                      <input required value={nomeDigitadoAssinatura} onChange={event => setNomeDigitadoAssinatura(event.target.value)} className={`${INPUT_CLASS} mt-1`} />
+                    </label>
+                    <canvas
+                      ref={assinaturaCanvas}
+                      width={500}
+                      height={140}
+                      onPointerDown={iniciarAssinatura}
+                      onPointerMove={desenharAssinatura}
+                      onPointerUp={() => { desenhandoAssinatura.current = false; }}
+                      onPointerCancel={() => { desenhandoAssinatura.current = false; }}
+                      className="mt-2 h-36 w-full touch-none rounded-lg border border-slate-300 bg-white"
+                      aria-label="Campo de assinatura manuscrita"
+                    />
+                    <button type="button" onClick={limparAssinatura} className="mt-2 rounded-lg bg-slate-100 px-3 py-2 text-xs font-bold text-slate-700">Limpar assinatura</button>
+                  </>
+                )}
               </fieldset>
-              <fieldset className="mt-3 rounded-xl border border-slate-200 p-4">
-                <legend className="px-1 text-sm font-bold text-slate-700">3. Autenticar dispositivo</legend>
-                <button type="button" onClick={() => void coletarAutenticador()} disabled={!pinVerificado || coletandoBiometria || !!webAuthnToken} className="rounded-lg bg-teal-700 px-4 py-2 text-sm font-bold text-white disabled:opacity-50">
-                  {coletandoBiometria ? "Aguardando dispositivo..." : webAuthnToken ? "Autenticador verificado" : "Coletar autenticação do dispositivo"}
-                </button>
-                {webAuthnVerificadoEm && <p role="status" className="mt-2 text-sm font-bold text-green-700">Verificação local WebAuthn confirmada · {new Date(webAuthnVerificadoEm).toLocaleString("pt-BR")}</p>}
-                <p className="mt-2 text-xs text-slate-500">A autenticação é verificada criptograficamente no servidor. O dispositivo pode confirmar com biometria ou PIN/bloqueio de tela; o navegador não informa qual método local foi usado.</p>
-              </fieldset>
-              {webAuthnToken && (
-                <fieldset className="mt-3 rounded-xl border border-slate-200 p-4">
-                  <legend className="px-1 text-sm font-bold text-slate-700">4. Assinatura do funcionário</legend>
-                  <p className="text-xs text-slate-500">Assine usando o dedo, caneta ou mouse.</p>
-                  <canvas
-                    ref={assinaturaCanvas}
-                    width={500}
-                    height={140}
-                    onPointerDown={iniciarAssinatura}
-                    onPointerMove={desenharAssinatura}
-                    onPointerUp={() => { desenhandoAssinatura.current = false; }}
-                    onPointerCancel={() => { desenhandoAssinatura.current = false; }}
-                    className="mt-2 h-36 w-full touch-none rounded-lg border border-slate-300 bg-white"
-                    aria-label="Campo de assinatura manuscrita"
-                  />
-                  <button type="button" onClick={limparAssinatura} className="mt-2 rounded-lg bg-slate-100 px-3 py-2 text-xs font-bold text-slate-700">Limpar assinatura</button>
-                </fieldset>
-              )}
+              <label className="mt-4 block text-xs font-bold text-slate-600">
+                Nota fiscal de compra (opcional; PDF, imagem, Word ou Excel até 20 MB)
+                <input
+                  type="file"
+                  accept=".pdf,.png,.jpg,.jpeg,.webp,.doc,.docx,.xls,.xlsx"
+                  onChange={event => setArquivoNotaFiscalEpi(event.target.files?.[0] || null)}
+                  className={`${INPUT_CLASS} mt-1`}
+                />
+                <span className="mt-1 block font-normal text-slate-500">
+                  {arquivoNotaFiscalEpi?.name || "Será armazenada em área privada da empresa e vinculada a esta entrega."}
+                </span>
+              </label>
               <label className="mt-4 flex items-start gap-2 rounded-lg bg-slate-50 p-3 text-xs text-slate-700">
                 <input required type="checkbox" checked={consentimento} onChange={event => setConsentimento(event.target.checked)} className="mt-0.5" />
                 Confirmo que o funcionário recebeu o EPI descrito e autorizou o registro desta confirmação.
               </label>
-              <p className="mt-3 rounded-lg bg-sky-50 p-3 text-xs text-sky-900">A entrega exige PIN validado, WebAuthn real e assinatura manuscrita. Não há fallback biométrico simulado.</p>
+              <p className="mt-3 rounded-lg bg-sky-50 p-3 text-xs text-sky-900">A entrega pode ser validada por uma única opção: PIN, autenticador do dispositivo ou assinatura manuscrita. A confirmação de recebimento continua obrigatória.</p>
               <div className="mt-5 flex gap-2">
-                <button type="submit" disabled={salvando || !pinVerificado || !webAuthnToken || !assinaturaFeita || !consentimento} className="flex-1 rounded-xl bg-teal-700 px-4 py-3 font-bold text-white disabled:opacity-60">{salvando ? "Registrando..." : "5. Salvar entrega"}</button>
+                <button type="submit" disabled={salvando || (metodoConfirmacaoEpi === "pin" && !pinVerificado) || (metodoConfirmacaoEpi === "webauthn" && !webAuthnToken) || (metodoConfirmacaoEpi === "assinatura" && (!assinaturaFeita || !entregaEpi.employeeId || nomeDigitadoAssinatura.trim().toLocaleLowerCase("pt-BR") !== (registros.funcionarios.find(item => item.id === entregaEpi.employeeId)?.nome || "").trim().toLocaleLowerCase("pt-BR"))) || !consentimento} className="flex-1 rounded-xl bg-teal-700 px-4 py-3 font-bold text-white disabled:opacity-60">{salvando ? "Registrando..." : "Salvar entrega"}</button>
                 <button type="button" onClick={() => setModal(false)} className="rounded-xl bg-slate-100 px-4 py-3 font-bold text-slate-700">Cancelar</button>
               </div>
             </form>

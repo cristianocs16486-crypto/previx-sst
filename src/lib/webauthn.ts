@@ -23,7 +23,7 @@ export async function getEmployeeContext(
   request: NextRequest,
   companyId: string,
   employeeId: string,
-  pin: string,
+  pin?: string,
 ): Promise<EmployeeContext> {
   const token = request.headers.get("authorization")?.replace(/^Bearer\s+/i, "");
   if (!token) throw new Error("Sessão não autenticada.");
@@ -53,17 +53,19 @@ export async function getEmployeeContext(
     .single();
   if (employeeError || !employee) throw new Error("Funcionário não encontrado nesta empresa.");
 
-  const userClient = createClient(url, anonKey, {
-    auth: { persistSession: false, autoRefreshToken: false },
-    global: { headers: { Authorization: `Bearer ${token}` } },
-  });
-  const { data: pinValido, error: pinError } = await userClient.rpc("previx_verify_employee_pin", {
-    p_company_id: companyId,
-    p_employee_id: employeeId,
-    p_pin: pin,
-  });
-  if (pinError) throw new Error(`Não foi possível validar o PIN: ${pinError.message}`);
-  if (pinValido !== true) throw new Error("PIN incorreto ou temporariamente bloqueado.");
+  if (pin !== undefined) {
+    const userClient = createClient(url, anonKey, {
+      auth: { persistSession: false, autoRefreshToken: false },
+      global: { headers: { Authorization: `Bearer ${token}` } },
+    });
+    const { data: pinValido, error: pinError } = await userClient.rpc("previx_verify_employee_pin", {
+      p_company_id: companyId,
+      p_employee_id: employeeId,
+      p_pin: pin,
+    });
+    if (pinError) throw new Error(`Não foi possível validar o PIN: ${pinError.message}`);
+    if (pinValido !== true) throw new Error("PIN incorreto ou temporariamente bloqueado.");
+  }
 
   const name = (employee.payload as Record<string, unknown>)?.nome;
   if (typeof name !== "string" || !name.trim()) throw new Error("Funcionário sem nome válido no cadastro.");

@@ -29,12 +29,12 @@ export async function POST(request: NextRequest) {
   try {
     const body = await request.json();
     if (!isUuid(body.companyId) || !isUuid(body.employeeId) || !isUuid(body.challengeId)
-      || typeof body.pin !== "string" || !/^\d{4}$/.test(body.pin)
+      || (body.pin !== undefined && (typeof body.pin !== "string" || !/^\d{4}$/.test(body.pin)))
       || !isWebAuthnResponse(body.response)) {
       return NextResponse.json({ error: "Dados de autenticação inválidos." }, { status: 400 });
     }
 
-    const context = await getEmployeeContext(request, body.companyId, body.employeeId, body.pin);
+    const context = await getEmployeeContext(request, body.companyId, body.employeeId);
     const { expectedOrigin, rpID } = getWebAuthnConfig(request);
     const { data: challenge, error: challengeError } = await context.admin
       .from("previx_webauthn_challenges")

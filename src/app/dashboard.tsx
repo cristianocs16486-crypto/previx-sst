@@ -1377,7 +1377,9 @@ export default function Dashboard({ usuario, onSair }: { usuario: Profile; onSai
       }
       setMensagemEmpresa(isCreation
         ? `Empresa "${savedCompany.nome}" cadastrada. Copie os dados de acesso antes de fechar este aviso.`
-        : `Empresa "${savedCompany.nome}" atualizada. A senha não é armazenada nem exibida; use o campo de senha para redefini-la.`);
+        : result.authAccountMissing === true
+          ? `Empresa "${savedCompany.nome}" atualizada, mas a conta de acesso não existe. Informe uma nova senha ao editar para recriar o login.`
+          : `Empresa "${savedCompany.nome}" atualizada. A senha não é armazenada nem exibida; use o campo de senha para redefini-la.`);
       cancelarEdicaoEmpresa();
     } catch (error) {
       setErroCadastroEmpresa(`Não foi possível ${empresaEdicaoId ? "atualizar" : "cadastrar"} a empresa: ${error instanceof Error ? error.message : "falha inesperada."}`);

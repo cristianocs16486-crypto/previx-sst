@@ -133,6 +133,10 @@ function errorResponse(error: unknown) {
   return NextResponse.json({ error: message }, { status });
 }
 
+function isMissingAuthUser(error: { code?: string; message?: string }) {
+  return error.code === "user_not_found" || /user not found/i.test(error.message || "");
+}
+
 export async function POST(request: NextRequest) {
   try {
     const admin = await getAdminClient(request);
@@ -206,62 +210,112 @@ export async function PATCH(request: NextRequest) {
 
     const { data: company, error: companyError } = await admin
       .from("empresas")
-      .select("id, auth_user_id, status")
+      .select("id, auth_user_id, email")
       .eq("id", body.id)
       .single();
     if (companyError || !company) throw new Error(`Empresa não encontrada: ${companyError?.message || ""}`);
 
-    if (!company.auth_user_id) throw new Error("A empresa não possui uma conta de acesso vinculada.");
-    const { data: linkedUser, error: profileError } = await admin
+    const { data: companyProfiles, error: profilesError } = await admin
       .from("profiles")
-      .select("id, email")
-      .eq("id", company.auth_user_id)
-      .single();
-    if (profileError || !linkedUser) throw new Error(`Não foi possível consultar a conta vinculada: ${profileError?.message || "perfil ausente."}`);
+      .select("id")
+      .eq("empresa_id", company.id)
+      .eq("tipo", "empresa");
+    if (profilesError) throw new Error(`Não foi possível consultar os acessos da empresa: ${profilesError.message}`);
+
+    const candidateUserIds = new Set([
+      ...(company.auth_user_id ? [company.auth_user_id] : []),
+      ...(companyProfiles || []).map(profile => profile.id),
+    ]);
+    let linkedUser: { id: string; email?: string } | null = null;
+    const staleProfileIds: string[] = [];
+    for (const userId of Array.from(candidateUserIds)) {
+      const { data: profile, error: profileError } = await admin
+        .from("profiles")
+        .select("id, tipo, empresa_id")
+        .eq("id", userId)
+        .maybeSingle();
+      if (profileError) throw new Error(`Não foi possível consultar o perfil vinculado: ${profileError.message}`);
+      if (profile && (profile.tipo !== "empresa" || (profile.empresa_id && profile.empresa_id !== company.id))) continue;
+
+      const { data: authData, error: authLookupError } = await admin.auth.admin.getUserById(userId);
+      if (authLookupError) {
+        if (isMissingAuthUser(authLookupError)) {
+          if (profile) staleProfileIds.push(profile.id);
+          continue;
+        }
+        throw new Error(`Não foi possível consultar a conta Auth vinculada: ${authLookupError.message}`);
+      }
+      if (authData.user) {
+        linkedUser = authData.user;
+        break;
+      }
+    }
+
+    if (staleProfileIds.length) {
+      const { error: staleProfilesError } = await admin.from("profiles").delete().in("id", staleProfileIds);
+      if (staleProfilesError) throw new Error(`Não foi possível limpar os perfis de acesso sem conta Auth: ${staleProfilesError.message}`);
+    }
 
     const authUpdate: { email?: string; password?: string; email_confirm?: boolean } = {};
-    if (body.email?.trim().toLowerCase() !== linkedUser.email.toLowerCase()) {
+    let linkedUserId = linkedUser?.id || null;
+    let createdUserId: string | null = null;
+    if (body.senha && (typeof body.senha !== "string" || body.senha.length < 6)) {
+      return NextResponse.json({ error: "A nova senha deve conter pelo menos seis caracteres." }, { status: 400 });
+    }
+
+    const emailAtual = (linkedUser?.email || company.email || "").toLowerCase();
+    const emailAlterado = validated.value.email !== emailAtual;
+    if (linkedUser && emailAlterado) {
       authUpdate.email = validated.value.email;
       authUpdate.email_confirm = true;
     }
-    if (body.senha) {
-      if (body.senha.length < 6) return NextResponse.json({ error: "A nova senha deve conter pelo menos seis caracteres." }, { status: 400 });
+    if (linkedUser && body.senha) {
       authUpdate.password = body.senha;
     }
-    if (Object.keys(authUpdate).length) {
+    if (linkedUser && Object.keys(authUpdate).length) {
       const { error: authError } = await admin.auth.admin.updateUserById(linkedUser.id, authUpdate);
       if (authError) throw new Error(`Não foi possível atualizar as credenciais Auth: ${authError.message}`);
     }
-    if (authUpdate.email) {
-      const { error: profileUpdateError } = await admin
-        .from("profiles")
-        .update({ email: validated.value.email })
-        .eq("id", linkedUser.id);
-      if (profileUpdateError) throw new Error(`E-mail Auth atualizado, mas o perfil não pôde ser atualizado: ${profileUpdateError.message}`);
+    if (!linkedUser && (emailAlterado || body.senha)) {
+      if (!body.senha) {
+        throw new ApiError("A conta Auth vinculada não existe. Informe uma nova senha para recriar o acesso da empresa.", 409);
+      }
+      const { data: authData, error: authError } = await admin.auth.admin.createUser({
+        email: validated.value.email,
+        password: body.senha,
+        email_confirm: true,
+        user_metadata: { nome: validated.value.responsavel || validated.value.nome, empresa_id: company.id },
+      });
+      if (authError || !authData.user) throw new Error(`Não foi possível recriar a conta Auth da empresa: ${authError?.message || "usuário ausente."}`);
+      linkedUserId = authData.user.id;
+      createdUserId = authData.user.id;
     }
 
-    if (validated.value.status === "Inativa") {
-      const { error: disableError } = await admin
-        .from("profiles")
-        .update({ empresa_id: null })
-        .eq("id", linkedUser.id);
-      if (disableError) throw new Error(`Não foi possível bloquear o acesso da empresa: ${disableError.message}`);
+    if (linkedUserId) {
+      const { error: profileUpdateError } = await admin.from("profiles").upsert({
+        id: linkedUserId,
+        email: validated.value.email,
+        nome: validated.value.responsavel || validated.value.nome,
+        tipo: "empresa",
+        empresa_id: validated.value.status === "Ativa" ? company.id : null,
+      }, { onConflict: "id" });
+      if (profileUpdateError) {
+        let rollbackMessage = "";
+        if (createdUserId) {
+          const { error: rollbackError } = await admin.auth.admin.deleteUser(createdUserId);
+          if (rollbackError && !isMissingAuthUser(rollbackError)) rollbackMessage = ` A limpeza da nova conta Auth falhou: ${rollbackError.message}`;
+        }
+        throw new Error(`A conta Auth existe, mas o perfil não pôde ser atualizado: ${profileUpdateError.message}${rollbackMessage}`);
+      }
     }
     const { data: updatedCompany, error: updateError } = await admin
       .from("empresas")
-      .update(validated.value)
+      .update({ ...validated.value, auth_user_id: linkedUserId })
       .eq("id", company.id)
       .select("id, nome, cnpj, responsavel, telefone, email, login, status")
       .single();
     if (updateError || !updatedCompany) throw new Error(`Não foi possível atualizar a empresa: ${updateError?.message || "registro ausente."}`);
-    if (validated.value.status === "Ativa" && company.status === "Inativa") {
-      const { error: enableError } = await admin
-        .from("profiles")
-        .update({ empresa_id: company.id })
-        .eq("id", linkedUser.id);
-      if (enableError) throw new Error(`A empresa foi ativada, mas não foi possível restaurar o vínculo do perfil: ${enableError.message}`);
-    }
-    return NextResponse.json({ company: updatedCompany });
+    return NextResponse.json({ company: updatedCompany, authAccountMissing: !linkedUserId });
   } catch (error) {
     return errorResponse(error);
   }
@@ -294,7 +348,14 @@ export async function DELETE(request: NextRequest) {
     if (company.auth_user_id) userIds.add(company.auth_user_id);
     for (const userId of Array.from(userIds)) {
       const { error: userError } = await admin.auth.admin.deleteUser(userId);
-      if (userError) throw new Error(`Não foi possível excluir a conta Auth vinculada: ${userError.message}`);
+      if (userError && !isMissingAuthUser(userError)) {
+        throw new Error(`Não foi possível excluir a conta Auth vinculada: ${userError.message}`);
+      }
+    }
+
+    if (userIds.size) {
+      const { error: profilesDeleteError } = await admin.from("profiles").delete().in("id", Array.from(userIds));
+      if (profilesDeleteError) throw new Error(`As contas Auth foram removidas, mas os perfis vinculados não puderam ser excluídos: ${profilesDeleteError.message}`);
     }
 
     const { error: recordsError } = await admin

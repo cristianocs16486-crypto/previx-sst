@@ -22,7 +22,15 @@ type Empresa = {
   email?: string | null;
   login?: string | null;
   status?: "Ativa" | "Inativa";
+  motivo_bloqueio?: string | null;
 };
+
+const MOTIVOS_BLOQUEIO_EMPRESA = [
+  "Falta de pagamento",
+  "Fim do teste grátis",
+  "Solicitação do cliente",
+  "Outro",
+] as const;
 
 type MetodoConfirmacaoEpi = "pin" | "webauthn" | "assinatura";
 
@@ -523,7 +531,7 @@ function CardIndicador({ titulo, valor, icone, cor, onClick }: { titulo: string;
   );
 }
 
-export default function Dashboard({ usuario, onSair }: { usuario: Profile; onSair: () => void }) {
+export default function Dashboard({ usuario, onSair }: { usuario: Profile; onSair: (message?: string) => void }) {
   const ehAdm = usuario.tipo === "adm";
   const [empresas, setEmpresas] = useState<Empresa[]>([]);
   const [empresaAtual, setEmpresaAtual] = useState<Empresa | null>(null);
@@ -535,7 +543,12 @@ export default function Dashboard({ usuario, onSair }: { usuario: Profile; onSai
   const [buscaEmpresas, setBuscaEmpresas] = useState("");
   const [salvandoEmpresa, setSalvandoEmpresa] = useState(false);
   const [empresaExcluindoId, setEmpresaExcluindoId] = useState("");
+  const [empresaBloqueioAtual, setEmpresaBloqueioAtual] = useState<Empresa | null>(null);
+  const [motivoBloqueioEmpresa, setMotivoBloqueioEmpresa] = useState<string>(MOTIVOS_BLOQUEIO_EMPRESA[0]);
+  const [detalheBloqueioEmpresa, setDetalheBloqueioEmpresa] = useState("");
+  const [empresaAcessoSalvandoId, setEmpresaAcessoSalvandoId] = useState("");
   const [erroCadastroEmpresa, setErroCadastroEmpresa] = useState("");
+  const [erroAcessoEmpresa, setErroAcessoEmpresa] = useState("");
   const [erroExclusaoEmpresa, setErroExclusaoEmpresa] = useState("");
   const [mensagemEmpresa, setMensagemEmpresa] = useState("");
   const [categoria, setCategoria] = useState<"inicio" | "empresas" | Categoria>("inicio");
@@ -600,7 +613,7 @@ export default function Dashboard({ usuario, onSair }: { usuario: Profile; onSai
   const carregarEmpresas = useCallback(async () => {
     setCarregandoEmpresas(true);
     setErro("");
-    let query = supabase.from("empresas").select("id, nome, cnpj, responsavel, telefone, email, login, status").order("nome");
+    let query = supabase.from("empresas").select("id, nome, cnpj, responsavel, telefone, email, login, status, motivo_bloqueio").order("nome");
     if (!ehAdm) {
       if (!usuario.empresa_id) {
         setEmpresas([]);
@@ -625,6 +638,35 @@ export default function Dashboard({ usuario, onSair }: { usuario: Profile; onSai
   }, [ehAdm, usuario.empresa_id]);
 
   useEffect(() => { void carregarEmpresas(); }, [carregarEmpresas]);
+  useEffect(() => {
+    if (usuario.tipo !== "empresa" || !usuario.empresa_id) return;
+    let active = true;
+    const verificarAcesso = async () => {
+      if (!navigator.onLine) return;
+      const { data: profile, error } = await supabase
+        .from("profiles")
+        .select("empresa_id")
+        .eq("id", usuario.id)
+        .maybeSingle();
+      if (error) {
+        console.error("Não foi possível verificar o acesso da empresa.", error.message);
+        return;
+      }
+      if (!active || profile?.empresa_id === usuario.empresa_id) return;
+      setRegistros({
+        funcionarios: [], epis: [], extintores: [], inspecoes: [], documentos: [],
+        exames: [], clinicas: [], riscos: [], financeiro: [], tecnico: [],
+      });
+      setEmpresas([]);
+      setEmpresaAtual(null);
+      onSair("O acesso desta empresa foi bloqueado ou removido pelo administrador.");
+    };
+    const intervalId = window.setInterval(() => { void verificarAcesso(); }, 15000);
+    return () => {
+      active = false;
+      window.clearInterval(intervalId);
+    };
+  }, [onSair, usuario.empresa_id, usuario.id, usuario.tipo]);
   useEffect(() => {
     if (categoria !== "empresas") setAcessoInicialEmpresa(null);
   }, [categoria]);
@@ -1433,6 +1475,63 @@ export default function Dashboard({ usuario, onSair }: { usuario: Profile; onSai
     }
   }
 
+  async function atualizarAcessoEmpresa(empresa: Empresa, accessAction: "block" | "unblock", motivo = "") {
+    if (typeof navigator !== "undefined" && !navigator.onLine) {
+      setErroAcessoEmpresa("Sem conexão com a internet. Tente novamente quando estiver online.");
+      return;
+    }
+    setErroAcessoEmpresa("");
+    setMensagemEmpresa("");
+    setEmpresaAcessoSalvandoId(empresa.id);
+    try {
+      const { data: sessionData, error: sessionError } = await supabase.auth.getSession();
+      if (sessionError || !sessionData.session) {
+        throw new Error(`Não foi possível validar a sessão administrativa: ${sessionError?.message || "sessão ausente."}`);
+      }
+      const response = await fetch("/api/admin/companies", {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${sessionData.session.access_token}`,
+        },
+        body: JSON.stringify({ id: empresa.id, accessAction, motivo_bloqueio: motivo }),
+      });
+      const result = await lerRespostaApi(response);
+      if (!isEmpresa(result.company)) throw new Error("A API não confirmou a alteração de acesso.");
+      const savedCompany = result.company;
+      setEmpresas(atual => atual.map(item => item.id === savedCompany.id ? savedCompany : item));
+      setEmpresaAtual(atual => atual?.id === savedCompany.id ? savedCompany : atual);
+      setEmpresaBloqueioAtual(null);
+      setMensagemEmpresa(accessAction === "block"
+        ? `Acesso de "${savedCompany.nome}" bloqueado. Os dados da empresa foram preservados.`
+        : `Acesso de "${savedCompany.nome}" reativado.`);
+    } catch (error) {
+      setErroAcessoEmpresa(`Não foi possível ${accessAction === "block" ? "bloquear" : "reativar"} o acesso: ${error instanceof Error ? error.message : "falha inesperada."}`);
+    } finally {
+      setEmpresaAcessoSalvandoId("");
+    }
+  }
+
+  async function confirmarBloqueioEmpresa(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!empresaBloqueioAtual) return;
+    const motivo = motivoBloqueioEmpresa === "Outro"
+      ? `Outro: ${detalheBloqueioEmpresa.trim()}`
+      : motivoBloqueioEmpresa;
+    if (!motivo.trim() || motivo.length > 300) {
+      setErroAcessoEmpresa("Informe um motivo de bloqueio com até 300 caracteres.");
+      return;
+    }
+    await atualizarAcessoEmpresa(empresaBloqueioAtual, "block", motivo);
+  }
+
+  function abrirBloqueioEmpresa(empresa: Empresa) {
+    setErroAcessoEmpresa("");
+    setMotivoBloqueioEmpresa(MOTIVOS_BLOQUEIO_EMPRESA[0]);
+    setDetalheBloqueioEmpresa("");
+    setEmpresaBloqueioAtual(empresa);
+  }
+
   async function copiarLoginEmpresa(empresa: Empresa) {
     try {
       await navigator.clipboard.writeText(`Login: ${empresa.login || "—"}\nE-mail: ${empresa.email || "—"}`);
@@ -1933,6 +2032,7 @@ export default function Dashboard({ usuario, onSair }: { usuario: Profile; onSai
                 </form>
                 <input value={buscaEmpresas} onChange={event => setBuscaEmpresas(event.target.value)} placeholder="Buscar por nome ou CNPJ..." className={`${INPUT_CLASS} mb-4`} />
                 {erroExclusaoEmpresa && <p role="alert" className="mb-3 rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-800">{erroExclusaoEmpresa}</p>}
+                {erroAcessoEmpresa && <p role="alert" className="mb-3 rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-800">{erroAcessoEmpresa}</p>}
                 {mensagemEmpresa && <p role="status" className="mb-3 rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-900">{mensagemEmpresa}</p>}
                 <div className="space-y-3">
                   {empresas.filter(empresa => {
@@ -1947,13 +2047,19 @@ export default function Dashboard({ usuario, onSair }: { usuario: Profile; onSai
                           <span className="mt-2 block font-black">{empresa.nome}</span>
                           <span className="mt-1 block text-sm text-slate-500">CNPJ: {empresa.cnpj || "—"} · Responsável: {empresa.responsavel || "—"}</span>
                         </button>
-                        <span className={`rounded-full px-3 py-1 text-xs font-black ${empresa.status === "Inativa" ? "bg-red-100 text-red-700" : "bg-green-100 text-green-700"}`}>{empresa.status || "Ativa"}</span>
+                        <span className={`rounded-full px-3 py-1 text-xs font-black ${empresa.status === "Inativa" ? "bg-red-100 text-red-700" : "bg-green-100 text-green-700"}`}>{empresa.status === "Inativa" ? "Acesso bloqueado" : "Acesso ativo"}</span>
                       </div>
                       <div className="mt-3 grid gap-1 text-sm text-slate-600 sm:grid-cols-2">
                         <p><b>Login:</b> {empresa.login || "—"}</p><p><b>E-mail:</b> {empresa.email || "—"}</p><p><b>Telefone:</b> {empresa.telefone || "—"}</p>
+                        {empresa.status === "Inativa" && empresa.motivo_bloqueio && <p className="font-semibold text-red-700 sm:col-span-2"><b>Motivo do bloqueio:</b> {empresa.motivo_bloqueio}</p>}
                       </div>
                       <div className="mt-4 flex flex-wrap gap-2">
                         <button type="button" onClick={() => editarEmpresa(empresa)} className="rounded-lg bg-slate-100 px-3 py-2 text-xs font-bold text-slate-700">Editar</button>
+                        {empresa.status === "Inativa"
+                          ? <button type="button" onClick={() => {
+                            if (window.confirm(`Reativar o acesso de "${empresa.nome}"?`)) void atualizarAcessoEmpresa(empresa, "unblock");
+                          }} disabled={empresaAcessoSalvandoId === empresa.id} className="rounded-lg bg-emerald-100 px-3 py-2 text-xs font-bold text-emerald-800 disabled:cursor-not-allowed disabled:opacity-60">{empresaAcessoSalvandoId === empresa.id ? "Reativando..." : "Reativar acesso"}</button>
+                          : <button type="button" onClick={() => abrirBloqueioEmpresa(empresa)} disabled={empresaAcessoSalvandoId === empresa.id} className="rounded-lg bg-amber-100 px-3 py-2 text-xs font-bold text-amber-900 disabled:cursor-not-allowed disabled:opacity-60">Bloquear acesso</button>}
                         <button type="button" onClick={() => void excluirEmpresa(empresa)} disabled={empresaExcluindoId === empresa.id} className="rounded-lg bg-red-50 px-3 py-2 text-xs font-bold text-red-700 disabled:cursor-wait disabled:opacity-60">{empresaExcluindoId === empresa.id ? "Excluindo..." : "Excluir"}</button>
                         <button type="button" onClick={() => void copiarLoginEmpresa(empresa)} className="rounded-lg bg-teal-50 px-3 py-2 text-xs font-bold text-teal-800">Copiar login e e-mail</button>
                       </div>
@@ -1961,6 +2067,29 @@ export default function Dashboard({ usuario, onSair }: { usuario: Profile; onSai
                   ))}
                   {empresas.length === 0 && <p className="rounded-xl border border-emerald-200 bg-emerald-50 p-6 text-center text-sm text-slate-600">Nenhuma empresa cadastrada.</p>}
                 </div>
+                {empresaBloqueioAtual && (
+                  <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4" role="dialog" aria-modal="true" aria-labelledby="titulo-bloqueio-empresa">
+                    <form onSubmit={event => void confirmarBloqueioEmpresa(event)} className="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl">
+                      <h2 id="titulo-bloqueio-empresa" className="text-xl font-black text-slate-900">Bloquear acesso</h2>
+                      <p className="mt-2 text-sm text-slate-600">O cliente <strong>{empresaBloqueioAtual.nome}</strong> perderá o acesso ao sistema. Os dados serão preservados e você poderá reativá-lo depois.</p>
+                      <label className="mt-4 block text-xs font-bold text-slate-600">Motivo do bloqueio
+                        <select value={motivoBloqueioEmpresa} onChange={event => setMotivoBloqueioEmpresa(event.target.value)} className={`${INPUT_CLASS} mt-1`}>
+                          {MOTIVOS_BLOQUEIO_EMPRESA.map(motivo => <option key={motivo}>{motivo}</option>)}
+                        </select>
+                      </label>
+                      {motivoBloqueioEmpresa === "Outro" && (
+                        <label className="mt-3 block text-xs font-bold text-slate-600">Detalhe
+                          <textarea required maxLength={280} value={detalheBloqueioEmpresa} onChange={event => setDetalheBloqueioEmpresa(event.target.value)} className={`${INPUT_CLASS} mt-1 min-h-20`} />
+                        </label>
+                      )}
+                      {erroAcessoEmpresa && <p role="alert" className="mt-3 rounded-lg bg-red-50 p-3 text-sm text-red-800">{erroAcessoEmpresa}</p>}
+                      <div className="mt-5 flex justify-end gap-2">
+                        <button type="button" onClick={() => setEmpresaBloqueioAtual(null)} className="rounded-xl bg-slate-100 px-4 py-2.5 text-sm font-bold text-slate-700">Cancelar</button>
+                        <button type="submit" disabled={empresaAcessoSalvandoId === empresaBloqueioAtual.id || (motivoBloqueioEmpresa === "Outro" && !detalheBloqueioEmpresa.trim())} className="rounded-xl bg-amber-700 px-4 py-2.5 text-sm font-bold text-white disabled:cursor-not-allowed disabled:opacity-60">{empresaAcessoSalvandoId === empresaBloqueioAtual.id ? "Bloqueando..." : "Confirmar bloqueio"}</button>
+                      </div>
+                    </form>
+                  </div>
+                )}
               </section>
             ) : (
               <p className="rounded-xl border border-emerald-200 bg-emerald-50 p-6 text-center text-sm text-slate-600">Esta área é exclusiva para administradores.</p>

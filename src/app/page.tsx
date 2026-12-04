@@ -39,14 +39,16 @@ function Login({ onEntrar, erroInicial }: { onEntrar: (profile: Profile) => void
       if (profileError) throw new Error(`Não foi possível carregar o perfil: ${profileError.message}`);
       if (!profile) throw new Error("Perfil não encontrado para este usuário.");
       if (profile.tipo === "empresa") {
-        if (!profile.empresa_id) throw new Error("Esta conta não está vinculada a uma empresa.");
+        if (!profile.empresa_id) throw new Error("Esta conta está sem acesso a uma empresa. Verifique com o administrador.");
         const { data: company, error: companyError } = await supabase
           .from("empresas")
-          .select("status")
+          .select("status, motivo_bloqueio")
           .eq("id", profile.empresa_id)
           .single();
         if (companyError) throw new Error(`Não foi possível validar o status da empresa: ${companyError.message}`);
-        if (company.status === "Inativa") throw new Error("O acesso desta empresa está inativo. Fale com o administrador.");
+        if (company.status === "Inativa") {
+          throw new Error(`O acesso desta empresa está bloqueado${company.motivo_bloqueio ? `: ${company.motivo_bloqueio}` : ""}. Fale com o administrador.`);
+        }
       }
 
       onEntrar(profile as Profile);
@@ -146,14 +148,16 @@ export default function Page() {
             .single();
           if (profileError) throw new Error(`Não foi possível carregar o perfil: ${profileError.message}`);
           if (profile?.tipo === "empresa") {
-            if (!profile.empresa_id) throw new Error("Esta conta não está vinculada a uma empresa.");
+            if (!profile.empresa_id) throw new Error("Esta conta está sem acesso a uma empresa. Verifique com o administrador.");
             const { data: company, error: companyError } = await supabase
               .from("empresas")
-              .select("status")
+              .select("status, motivo_bloqueio")
               .eq("id", profile.empresa_id)
               .single();
             if (companyError) throw new Error(`Não foi possível validar o status da empresa: ${companyError.message}`);
-            if (company.status === "Inativa") throw new Error("O acesso desta empresa está inativo. Fale com o administrador.");
+            if (company.status === "Inativa") {
+              throw new Error(`O acesso desta empresa está bloqueado${company.motivo_bloqueio ? `: ${company.motivo_bloqueio}` : ""}. Fale com o administrador.`);
+            }
           }
           if (ativo && profile) setUsuario(profile as Profile);
         }
@@ -176,19 +180,20 @@ export default function Page() {
     };
   }, []);
 
-  async function sair() {
+  async function sair(message?: string) {
     const { error: signOutError } = await supabase.auth.signOut();
     if (signOutError) {
       setErro(`Não foi possível sair: ${signOutError.message}`);
       return;
     }
+    setErro(message || "");
     setUsuario(null);
   }
 
   if (carregando) {
     return <main className="flex min-h-screen items-center justify-center bg-slate-100 p-6 font-bold text-slate-600">Carregando PREVIX...</main>;
   }
-  if (!usuario) return <Login onEntrar={setUsuario} erroInicial={erro} />;
+  if (!usuario) return <Login onEntrar={profile => { setErro(""); setUsuario(profile); }} erroInicial={erro} />;
   if (usuario.tipo === "adm" || usuario.tipo === "empresa") return <Dashboard usuario={usuario} onSair={sair} />;
 
   return (
@@ -196,7 +201,7 @@ export default function Page() {
       <section className="max-w-md rounded-2xl bg-white p-6 text-center shadow">
         <h1 className="text-xl font-black">PREVIX SST</h1>
         <p className="mt-2 text-slate-600">Este perfil não tem acesso ao painel. Fale com o administrador.</p>
-        <button onClick={sair} className="mt-4 rounded-xl bg-teal-700 px-5 py-3 font-bold text-white">Sair</button>
+        <button onClick={() => void sair()} className="mt-4 rounded-xl bg-teal-700 px-5 py-3 font-bold text-white">Sair</button>
       </section>
     </main>
   );

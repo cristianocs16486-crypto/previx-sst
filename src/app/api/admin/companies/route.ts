@@ -14,6 +14,8 @@ type CompanyInput = {
   login?: string;
   senha?: string;
   status?: string;
+  motivo_bloqueio?: string;
+  accessAction?: "block" | "unblock";
 };
 
 class ApiError extends Error {
@@ -91,6 +93,10 @@ function validInput(body: CompanyInput, creating: boolean) {
   const email = body.email?.trim().toLowerCase();
   const login = body.login?.trim().toLowerCase();
   const status = body.status || "Ativa";
+  if (body.motivo_bloqueio !== undefined && typeof body.motivo_bloqueio !== "string") {
+    return { error: "O motivo do bloqueio deve ser um texto." };
+  }
+  const motivoBloqueio = body.motivo_bloqueio?.trim() || null;
   if (!nome || !email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
     return { error: "Informe o nome da empresa e um e-mail válido para a conta Supabase Auth." };
   }
@@ -98,6 +104,7 @@ function validInput(body: CompanyInput, creating: boolean) {
     return { error: "O login deve ter 2 a 40 caracteres minúsculos, sem espaços." };
   }
   if (status !== "Ativa" && status !== "Inativa") return { error: "Status de empresa inválido." };
+  if ((body.motivo_bloqueio?.length || 0) > 300) return { error: "O motivo do bloqueio deve ter até 300 caracteres." };
   if (creating && (typeof body.senha !== "string" || body.senha.length < 6)) {
     return { error: "A senha inicial deve conter pelo menos seis caracteres." };
   }
@@ -110,6 +117,7 @@ function validInput(body: CompanyInput, creating: boolean) {
       email,
       login,
       status,
+      motivo_bloqueio: status === "Inativa" ? motivoBloqueio : null,
     },
   };
 }
@@ -152,7 +160,7 @@ export async function POST(request: NextRequest) {
     const { data: company, error: companyError } = await admin
       .from("empresas")
       .insert(validated.value)
-      .select("id, nome, cnpj, responsavel, telefone, email, login, status")
+      .select("id, nome, cnpj, responsavel, telefone, email, login, status, motivo_bloqueio")
       .single();
     if (companyError || !company) throw new Error(`Não foi possível cadastrar a empresa: ${companyError?.message || "registro ausente."}`);
 
@@ -205,12 +213,103 @@ export async function PATCH(request: NextRequest) {
       throw new ApiError("Corpo da solicitação inválido.", 400);
     }
     if (!body.id) return NextResponse.json({ error: "Informe a empresa a editar." }, { status: 400 });
+    if (body.accessAction) {
+      if (body.accessAction !== "block" && body.accessAction !== "unblock") {
+        throw new ApiError("Ação de acesso inválida.", 400);
+      }
+      const bloquear = body.accessAction === "block";
+      if (body.motivo_bloqueio !== undefined && typeof body.motivo_bloqueio !== "string") {
+        throw new ApiError("O motivo do bloqueio deve ser um texto.", 400);
+      }
+      const motivoBloqueio = body.motivo_bloqueio?.trim() || "";
+      if (bloquear && !motivoBloqueio) throw new ApiError("Informe o motivo do bloqueio.", 400);
+      if (motivoBloqueio.length > 300) throw new ApiError("O motivo do bloqueio deve ter até 300 caracteres.", 400);
+
+      const { data: company, error: companyLookupError } = await admin
+        .from("empresas")
+        .select("id, auth_user_id, motivo_bloqueio, status")
+        .eq("id", body.id)
+        .single();
+      if (companyLookupError || !company) throw new Error(`Empresa não encontrada: ${companyLookupError?.message || ""}`);
+
+      const { data: companyProfiles, error: profilesLookupError } = await admin
+        .from("profiles")
+        .select("id, tipo")
+        .eq("empresa_id", company.id)
+        .eq("tipo", "empresa");
+      if (profilesLookupError) throw new Error(`Não foi possível consultar os acessos da empresa: ${profilesLookupError.message}`);
+      const { data: primaryProfile, error: primaryProfileError } = company.auth_user_id
+        ? await admin.from("profiles").select("id, tipo, empresa_id").eq("id", company.auth_user_id).maybeSingle()
+        : { data: null, error: null };
+      if (primaryProfileError) throw new Error(`Não foi possível validar a conta de acesso principal: ${primaryProfileError.message}`);
+      const primaryProfileBelongsToCompany = primaryProfile?.tipo === "empresa"
+        && (!primaryProfile.empresa_id || primaryProfile.empresa_id === company.id);
+      const linkedUserId = primaryProfileBelongsToCompany
+        ? primaryProfile.id
+        : companyProfiles?.[0]?.id || null;
+      if (!bloquear && !linkedUserId) {
+        throw new ApiError("A conta de acesso principal não está vinculada. Edite a empresa para reparar o vínculo.", 409);
+      }
+
+      if (bloquear && linkedUserId) {
+        const { data: blockedProfile, error: profileBlockError } = await admin
+          .from("profiles")
+          .update({ empresa_id: null })
+          .eq("id", linkedUserId)
+          .eq("tipo", "empresa")
+          .select("id")
+          .maybeSingle();
+        if (profileBlockError || !blockedProfile) {
+          throw new Error(`Não foi possível bloquear o acesso da conta: ${profileBlockError?.message || "perfil não encontrado."}`);
+        }
+      }
+
+      const { data: updatedCompany, error: accessUpdateError } = await admin
+        .from("empresas")
+        .update({
+          status: bloquear ? "Inativa" : "Ativa",
+          motivo_bloqueio: bloquear ? motivoBloqueio : null,
+          auth_user_id: linkedUserId,
+        })
+        .eq("id", company.id)
+        .select("id, nome, cnpj, responsavel, telefone, email, login, status, motivo_bloqueio")
+        .single();
+      if (accessUpdateError || !updatedCompany) {
+        const rollbackError = bloquear && company.status === "Ativa" && linkedUserId
+          ? (await admin
+            .from("profiles")
+            .update({ empresa_id: company.id })
+            .eq("id", linkedUserId)
+            .eq("tipo", "empresa")).error
+          : null;
+        throw new Error(`Não foi possível atualizar o acesso da empresa: ${accessUpdateError?.message || "registro ausente."}${rollbackError ? ` A restauração do vínculo também falhou: ${rollbackError.message}` : ""}`);
+      }
+
+      if (!bloquear) {
+        const { data: restoredProfile, error: profileRestoreError } = await admin
+          .from("profiles")
+          .update({ empresa_id: company.id })
+          .eq("id", linkedUserId)
+          .eq("tipo", "empresa")
+          .select("id")
+          .maybeSingle();
+        if (profileRestoreError || !restoredProfile) {
+          const { error: rollbackError } = await admin
+            .from("empresas")
+            .update({ status: "Inativa", motivo_bloqueio: company.motivo_bloqueio || "Bloqueada pelo administrador" })
+            .eq("id", company.id);
+          throw new Error(`O acesso não pôde ser reativado: ${profileRestoreError?.message || "perfil ausente."}${rollbackError ? ` A restauração do bloqueio também falhou: ${rollbackError.message}` : ""}`);
+        }
+      }
+
+      return NextResponse.json({ company: updatedCompany });
+    }
     const validated = validInput(body, false);
     if (validated.error || !validated.value) return NextResponse.json({ error: validated.error }, { status: 400 });
 
     const { data: company, error: companyError } = await admin
       .from("empresas")
-      .select("id, auth_user_id, email")
+      .select("id, auth_user_id, email, motivo_bloqueio")
       .eq("id", body.id)
       .single();
     if (companyError || !company) throw new Error(`Empresa não encontrada: ${companyError?.message || ""}`);
@@ -310,9 +409,15 @@ export async function PATCH(request: NextRequest) {
     }
     const { data: updatedCompany, error: updateError } = await admin
       .from("empresas")
-      .update({ ...validated.value, auth_user_id: linkedUserId })
+      .update({
+        ...validated.value,
+        motivo_bloqueio: validated.value.status === "Ativa"
+          ? null
+          : validated.value.motivo_bloqueio || company.motivo_bloqueio || "Bloqueada pelo administrador",
+        auth_user_id: linkedUserId,
+      })
       .eq("id", company.id)
-      .select("id, nome, cnpj, responsavel, telefone, email, login, status")
+      .select("id, nome, cnpj, responsavel, telefone, email, login, status, motivo_bloqueio")
       .single();
     if (updateError || !updatedCompany) throw new Error(`Não foi possível atualizar a empresa: ${updateError?.message || "registro ausente."}`);
     return NextResponse.json({ company: updatedCompany, authAccountMissing: !linkedUserId });

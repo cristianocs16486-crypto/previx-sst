@@ -48,7 +48,6 @@ export async function POST(request: NextRequest) {
           timeout: 60000,
           attestationType: "none",
           authenticatorSelection: {
-            authenticatorAttachment: "platform",
             residentKey: "preferred",
             userVerification: "required",
           },

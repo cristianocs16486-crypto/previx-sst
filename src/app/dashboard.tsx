@@ -536,6 +536,7 @@ export default function Dashboard({ usuario, onSair }: { usuario: Profile; onSai
   const [empresas, setEmpresas] = useState<Empresa[]>([]);
   const [empresaAtual, setEmpresaAtual] = useState<Empresa | null>(null);
   const [empresaForm, setEmpresaForm] = useState({ nome: "", cnpj: "", responsavel: "", telefone: "", email: "", login: "", senha: "", status: "Ativa" });
+  const formularioEmpresaRef = useRef<HTMLFormElement>(null);
   const [empresaEdicaoId, setEmpresaEdicaoId] = useState("");
   const [empresaLoginManual, setEmpresaLoginManual] = useState(false);
   const [empresaSenhaVisivel, setEmpresaSenhaVisivel] = useState(false);
@@ -1372,6 +1373,8 @@ export default function Dashboard({ usuario, onSair }: { usuario: Profile; onSai
     setEmpresaEdicaoId(empresa.id);
     setEmpresaLoginManual(true);
     setEmpresaSenhaVisivel(false);
+    setErroCadastroEmpresa("");
+    setMensagemEmpresa("");
     setEmpresaForm({
       nome: empresa.nome,
       cnpj: empresa.cnpj || "",
@@ -1382,6 +1385,7 @@ export default function Dashboard({ usuario, onSair }: { usuario: Profile; onSai
       senha: "",
       status: empresa.status || "Ativa",
     });
+    window.requestAnimationFrame(() => formularioEmpresaRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }));
   }
 
   function cancelarEdicaoEmpresa() {
@@ -1971,7 +1975,7 @@ export default function Dashboard({ usuario, onSair }: { usuario: Profile; onSai
                     + Cadastrar Empresa
                   </button>
                 </div>
-                <form onSubmit={salvarEmpresa} className="mb-5 grid gap-3 rounded-2xl border border-emerald-200 bg-gradient-to-br from-emerald-50 via-teal-50 to-lime-50 p-5 shadow-sm sm:grid-cols-2">
+                <form ref={formularioEmpresaRef} onSubmit={salvarEmpresa} className="mb-5 grid gap-3 rounded-2xl border border-emerald-200 bg-gradient-to-br from-emerald-50 via-teal-50 to-lime-50 p-5 shadow-sm sm:grid-cols-2">
                   <label className="text-xs font-bold text-slate-600 sm:col-span-2">Nome da empresa *
                     <input required value={empresaForm.nome} onChange={event => {
                       const nome = event.target.value;

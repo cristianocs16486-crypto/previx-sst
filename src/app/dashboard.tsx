@@ -184,6 +184,7 @@ const CAMPOS: Record<Categoria, { chave: string; rotulo: string; tipo?: string; 
     { chave: "funcionario", rotulo: "Funcionário", tipo: "text" },
     { chave: "quantidade", rotulo: "Quantidade", tipo: "number" },
     { chave: "data_entrega", rotulo: "Data de entrega", tipo: "date" },
+    { chave: "validade", rotulo: "Validade do EPI", tipo: "date" },
   ],
   extintores: [
     { chave: "localizacao", rotulo: "Localização", tipo: "text" },
@@ -580,6 +581,7 @@ export default function Dashboard({ usuario, onSair }: { usuario: Profile; onSai
     tipo: "",
     quantidade: "1",
     data_entrega: dataHoje(),
+    validade: "",
   });
   const [pinConfirmacao, setPinConfirmacao] = useState("");
   const [metodoConfirmacaoEpi, setMetodoConfirmacaoEpi] = useState<MetodoConfirmacaoEpi>("pin");
@@ -740,6 +742,14 @@ export default function Dashboard({ usuario, onSair }: { usuario: Profile; onSai
       titulo: `Prazo de extintor · ${item.localizacao || "local não informado"}`,
       detalhe: `Próxima recarga: ${formatarData(String(item.proxima_recarga || ""))}`,
     }));
+    adicionarAvisos("epis", registros.epis, item => {
+      if (!item.validade) return null;
+      return {
+        data: item.validade,
+        titulo: `Validade de EPI · ${item.nome || "EPI sem nome"}`,
+        detalhe: `${item.funcionario || "Funcionário não informado"} · Validade: ${formatarData(String(item.validade))}`,
+      };
+    });
     adicionarAvisos("documentos", registros.documentos, item => ({
       data: item.vencimento,
       titulo: `Documento · ${item.titulo || "sem título"}`,
@@ -811,7 +821,7 @@ export default function Dashboard({ usuario, onSair }: { usuario: Profile; onSai
     setArquivoDocumento(null);
     setArquivoNotaFiscalEpi(null);
     if (categoria === "epis") {
-      setEntregaEpi({ employeeId: "", nome: "", ca: "", tipo: "", quantidade: "1", data_entrega: dataHoje() });
+      setEntregaEpi({ employeeId: "", nome: "", ca: "", tipo: "", quantidade: "1", data_entrega: dataHoje(), validade: "" });
       setBuscaFuncionarioEpi("");
       setListaFuncionariosEpiAberta(false);
       setPinConfirmacao("");
@@ -1208,6 +1218,7 @@ export default function Dashboard({ usuario, onSair }: { usuario: Profile; onSai
       tipo: entregaEpi.tipo.trim(),
       quantidade: Math.max(1, Number(entregaEpi.quantidade) || 1),
       data_entrega: entregaEpi.data_entrega || dataHoje(),
+      validade: entregaEpi.validade || null,
       funcionario: funcionario.nome,
       empresa_id: empresaAtual.id,
       empresa: empresaAtual.nome,
@@ -1564,6 +1575,7 @@ export default function Dashboard({ usuario, onSair }: { usuario: Profile; onSai
           <div class="field">Tipo / modelo<strong>${escaparHtml(formatarValorRelatorio(registro.tipo))}</strong></div>
           <div class="field">Quantidade<strong>${escaparHtml(formatarValorRelatorio(registro.quantidade))}</strong></div>
           <div class="field">Data da entrega<strong>${escaparHtml(formatarData(String(registro.data_entrega || "")))}</strong></div>
+          ${registro.validade ? `<div class="field">Validade do EPI<strong>${escaparHtml(formatarData(String(registro.validade)))}</strong></div>` : ""}
           ${registro.arquivo ? `<div class="field">Nota fiscal anexada<strong>${escaparHtml(formatarValorRelatorio(registro.arquivo))}</strong></div>` : ""}
         </div>
       </section>
@@ -2253,12 +2265,16 @@ export default function Dashboard({ usuario, onSair }: { usuario: Profile; onSai
               ) : (
                 <div className="space-y-3">
                   {listaAtual.map(registro => {
-                    const statusExtintor = categoria === "extintores" ? statusPrazo(registro.proxima_recarga) : null;
-                    const classesStatusExtintor = statusExtintor === "Vencido"
+                    const statusPrazoRegistro = categoria === "extintores"
+                      ? statusPrazo(registro.proxima_recarga)
+                      : categoria === "epis" && registro.validade
+                        ? statusPrazo(registro.validade)
+                        : null;
+                    const classesStatusPrazo = statusPrazoRegistro === "Vencido"
                       ? "border-red-200 bg-red-100 text-red-800"
-                      : statusExtintor === "A vencer"
+                      : statusPrazoRegistro === "A vencer"
                         ? "border-amber-200 bg-amber-100 text-amber-900"
-                        : statusExtintor === "Em dia"
+                        : statusPrazoRegistro === "Em dia"
                           ? "border-emerald-200 bg-emerald-100 text-emerald-800"
                           : "border-slate-200 bg-slate-100 text-slate-600";
                     return (
@@ -2270,7 +2286,7 @@ export default function Dashboard({ usuario, onSair }: { usuario: Profile; onSai
                                 {categoria === "epis" && <span className="mr-2" aria-hidden="true">{CATALOGO_EPIS.find(item => item.nome === registro.nome)?.icone || "🦺"}</span>}
                                 {registro.nome || registro.titulo || registro.descricao || registro.localizacao || registro.ghe || "Registro"}
                               </h2>
-                              {statusExtintor && <span className={`rounded-full border px-2.5 py-1 text-[10px] font-black uppercase tracking-wide ${classesStatusExtintor}`}>{statusExtintor}</span>}
+                              {statusPrazoRegistro && <span className={`rounded-full border px-2.5 py-1 text-[10px] font-black uppercase tracking-wide ${classesStatusPrazo}`}>{statusPrazoRegistro}</span>}
                             </div>
                             {categoria === "extintores" && (
                               <div className="mt-3 grid gap-2 sm:grid-cols-2">
@@ -2278,7 +2294,7 @@ export default function Dashboard({ usuario, onSair }: { usuario: Profile; onSai
                                   <span className="block text-[10px] font-black uppercase tracking-wide text-teal-800">Última recarga</span>
                                   <strong className="mt-0.5 block text-sm text-slate-800">{registro.ultima_recarga ? formatarData(String(registro.ultima_recarga)) : "Não informada"}</strong>
                                 </div>
-                                <div className={`rounded-xl border px-3 py-2 ${classesStatusExtintor}`}>
+                                <div className={`rounded-xl border px-3 py-2 ${classesStatusPrazo}`}>
                                   <span className="block text-[10px] font-black uppercase tracking-wide">Próxima recarga</span>
                                   <strong className="mt-0.5 block text-sm">{registro.proxima_recarga ? formatarData(String(registro.proxima_recarga)) : "Não informada"}</strong>
                                 </div>
@@ -2288,7 +2304,7 @@ export default function Dashboard({ usuario, onSair }: { usuario: Profile; onSai
                               {CAMPOS[categoria].filter(campo => (campo.chave !== "nome" || !registro.titulo) && (categoria !== "extintores" || (campo.chave !== "ultima_recarga" && campo.chave !== "proxima_recarga"))).map(campo => {
                                 const valor = registro[campo.chave];
                                 if (valor === undefined || valor === null || valor === "") return null;
-                                return <p key={campo.chave}><span className="font-semibold text-slate-500">{campo.rotulo}:</span> {String(valor)}</p>;
+                                return <p key={campo.chave}><span className="font-semibold text-slate-500">{campo.rotulo}:</span> {campo.tipo === "date" ? formatarData(String(valor)) : String(valor)}</p>;
                               })}
                               {(categoria === "documentos" || categoria === "epis") && registro.arquivo && (
                                 <button type="button" onClick={() => void abrirDocumento(registro)} className="text-left font-bold text-teal-700 underline">
@@ -2393,6 +2409,10 @@ export default function Dashboard({ usuario, onSair }: { usuario: Profile; onSai
                 </label>
                 <label className="text-xs font-bold text-slate-600">Data de entrega
                   <input disabled={pinVerificado} required type="date" value={entregaEpi.data_entrega} onChange={event => setEntregaEpi(atual => ({ ...atual, data_entrega: event.target.value }))} className={`${INPUT_CLASS} mt-1`} />
+                </label>
+                <label className="text-xs font-bold text-slate-600">Validade do EPI (opcional)
+                  <input disabled={pinVerificado} type="date" value={entregaEpi.validade} onChange={event => setEntregaEpi(atual => ({ ...atual, validade: event.target.value }))} className={`${INPUT_CLASS} mt-1`} />
+                  <span className="mt-1 block font-normal text-slate-500">Se informada, haverá alerta quando vencer ou estiver a até 30 dias do vencimento.</span>
                 </label>
               </div>
               <fieldset className="mt-4 rounded-xl border border-slate-200 p-4">

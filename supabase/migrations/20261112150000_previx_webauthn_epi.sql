@@ -153,7 +153,13 @@ end;
 $$;
 
 revoke all on function public.previx_create_epi_delivery(uuid, uuid, text, jsonb, text, boolean, text) from public, anon;
-revoke all on function public.previx_create_epi_delivery(uuid, uuid, text, jsonb, text, text, text, boolean) from public, anon, authenticated;
+do $$
+begin
+  if to_regprocedure('public.previx_create_epi_delivery(uuid, uuid, text, jsonb, text, text, text, boolean)') is not null then
+    execute 'revoke all on function public.previx_create_epi_delivery(uuid, uuid, text, jsonb, text, text, text, boolean) from public, anon, authenticated';
+  end if;
+end
+$$;
 grant execute on function public.previx_create_epi_delivery(uuid, uuid, text, jsonb, text, boolean, text) to authenticated;
 
 delete from public.previx_webauthn_challenges

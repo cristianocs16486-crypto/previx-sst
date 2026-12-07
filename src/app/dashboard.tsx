@@ -4,6 +4,7 @@ import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "re
 import Image from "next/image";
 import { startAuthentication, startRegistration } from "@simplewebauthn/browser";
 import { supabase } from "./supabaseClient";
+import { MAX_ESOCIAL_XML_BYTES, parseEsocialS2200, parseEsocialS2210 } from "../lib/esocialXml";
 
 type Profile = {
   id: string;
@@ -33,6 +34,19 @@ const MOTIVOS_BLOQUEIO_EMPRESA = [
 ] as const;
 
 type MetodoConfirmacaoEpi = "pin" | "webauthn" | "assinatura";
+
+type EntregaEpiPendente = {
+  id: string;
+  companyId: string;
+  employeeId: string;
+  payload: Record<string, unknown>;
+  signature: string;
+  invoice: File | null;
+  invoicePath: string | null;
+  invoiceUploaded: boolean;
+  syncing: boolean;
+  error?: string;
+};
 
 type CatForm = {
   tipo: string;
@@ -69,6 +83,7 @@ type CatForm = {
   ufConselho: string;
   dataAtendimento: string;
 };
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -622,10 +637,12 @@ export default function Dashboard({ usuario, onSair }: { usuario: Profile; onSai
   const [empresasAutonomoSelecionadas, setEmpresasAutonomoSelecionadas] = useState<string[]>([]);
   const [acessoInicialAutonomo, setAcessoInicialAutonomo] = useState<{ login: string; email: string; senha: string } | null>(null);
   const formularioEmpresaRef = useRef<HTMLFormElement>(null);
+  const funcionarioXmlInputRef = useRef<HTMLInputElement>(null);
+  const catXmlInputRef = useRef<HTMLInputElement>(null);
   const [empresaEdicaoId, setEmpresaEdicaoId] = useState("");
   const [empresaLoginManual, setEmpresaLoginManual] = useState(false);
   const [empresaSenhaVisivel, setEmpresaSenhaVisivel] = useState(false);
-  const [acessoInicialEmpresa, setAcessoInicialEmpresa] = useState<{ login: string; email: string; senha: string } | null>(null);
+  const [acessoTemporarioEmpresa, setAcessoTemporarioEmpresa] = useState<{ login: string; email: string; senha: string; tipo: "criada" | "redefinida"; categoria: "empresa" | "autonomo" } | null>(null);
   const [buscaEmpresas, setBuscaEmpresas] = useState("");
   const [salvandoEmpresa, setSalvandoEmpresa] = useState(false);
   const [empresaExcluindoId, setEmpresaExcluindoId] = useState("");
@@ -642,11 +659,19 @@ export default function Dashboard({ usuario, onSair }: { usuario: Profile; onSai
     funcionarios: [], epis: [], extintores: [], inspecoes: [], documentos: [],
     exames: [], clinicas: [], riscos: [], financeiro: [], tecnico: [],
   });
+  const [estaOnline, setEstaOnline] = useState(true);
+  const [empresaDadosCarregadosId, setEmpresaDadosCarregadosId] = useState<string | null>(null);
   const [busca, setBusca] = useState("");
   const [listarTodosFuncionarios, setListarTodosFuncionarios] = useState(false);
   const [modal, setModal] = useState(false);
   const [catModalAberto, setCatModalAberto] = useState(false);
   const [catForm, setCatForm] = useState<CatForm>(novoFormularioCAT);
+  const [importandoFuncionarioXml, setImportandoFuncionarioXml] = useState(false);
+  const [mensagemFuncionarioXml, setMensagemFuncionarioXml] = useState("");
+  const [arquivoCatXml, setArquivoCatXml] = useState<File | null>(null);
+  const [arquivandoCatXml, setArquivandoCatXml] = useState(false);
+  const [catXmlArquivado, setCatXmlArquivado] = useState(false);
+  const [mensagemCatXml, setMensagemCatXml] = useState("");
   const [editando, setEditando] = useState<Registro | null>(null);
   const [form, setForm] = useState<Record<string, any>>({});
   const [carregandoEmpresas, setCarregandoEmpresas] = useState(true);
@@ -672,6 +697,7 @@ export default function Dashboard({ usuario, onSair }: { usuario: Profile; onSai
   const empresaCompletaRef = useRef<string | null>(null);
   const assinaturaCanvas = useRef<HTMLCanvasElement>(null);
   const desenhandoAssinatura = useRef(false);
+  const sincronizacaoEpiPendenteEmAndamento = useRef(false);
   const [pinAutomatico, setPinAutomatico] = useState(true);
   const [pinManual, setPinManual] = useState("");
   const [pinGerado, setPinGerado] = useState<{ nome: string; pin: string } | null>(null);
@@ -695,6 +721,7 @@ export default function Dashboard({ usuario, onSair }: { usuario: Profile; onSai
   const [webAuthnToken, setWebAuthnToken] = useState("");
   const [webAuthnVerificadoEm, setWebAuthnVerificadoEm] = useState("");
   const [arquivoNotaFiscalEpi, setArquivoNotaFiscalEpi] = useState<File | null>(null);
+  const [entregasEpiPendentes, setEntregasEpiPendentes] = useState<EntregaEpiPendente[]>([]);
   const [arquivoDocumento, setArquivoDocumento] = useState<File | null>(null);
   const [catalogoEpiAberto, setCatalogoEpiAberto] = useState(false);
 
@@ -731,7 +758,7 @@ export default function Dashboard({ usuario, onSair }: { usuario: Profile; onSai
         setCarregandoEmpresas(false);
         return;
       }
-      query = query.eq("id", usuario.empresa_id);
+      query = query.eq("id", usuario.empresa_id).eq("status", "Ativa");
     }
 
     const { data, error } = await query;
@@ -783,6 +810,7 @@ export default function Dashboard({ usuario, onSair }: { usuario: Profile; onSai
       if (empresaAtual ? !empresaAtualPermitida : lista.length > 0) {
         requestId.current += 1;
         setRegistros(registrosVazios());
+        setEmpresaDadosCarregadosId(null);
         empresaCompletaRef.current = null;
         setEmpresaAtual(lista[0] || null);
       }
@@ -799,6 +827,7 @@ export default function Dashboard({ usuario, onSair }: { usuario: Profile; onSai
     if (selecionada?.id !== empresaAtual?.id) {
       requestId.current += 1;
       setRegistros(registrosVazios());
+      setEmpresaDadosCarregadosId(null);
       empresaCompletaRef.current = null;
     }
     setEmpresaAtual(selecionada);
@@ -839,20 +868,26 @@ export default function Dashboard({ usuario, onSair }: { usuario: Profile; onSai
     };
   }, [onSair, usuario.empresa_id, usuario.id, usuario.tipo]);
   useEffect(() => {
-    if (categoria !== "empresas") setAcessoInicialEmpresa(null);
+    if (categoria !== "empresas") setAcessoTemporarioEmpresa(null);
+  }, [categoria]);
   useEffect(() => {
     if (categoria !== "empresas") setAcessoInicialAutonomo(null);
-  }, [categoria]);
   }, [categoria]);
 
   const carregarRegistros = useCallback(async (carregarTodasCategorias = false): Promise<Record<Categoria, Registro[]> | null> => {
     const request = ++requestId.current;
+    if (typeof navigator !== "undefined" && !navigator.onLine) {
+      setEstaOnline(false);
+      setCarregandoRegistros(false);
+      return null;
+    }
     if (!empresaAtual) {
       const vazio: Record<Categoria, Registro[]> = {
         funcionarios: [], epis: [], extintores: [], inspecoes: [], documentos: [],
         exames: [], clinicas: [], riscos: [], financeiro: [], tecnico: [],
       };
       setRegistros(vazio);
+      setEmpresaDadosCarregadosId(null);
       setCarregandoRegistros(false);
       return vazio;
     }
@@ -896,6 +931,7 @@ export default function Dashboard({ usuario, onSair }: { usuario: Profile; onSai
         });
       }
     }
+    if (!categoriaSolicitada) setEmpresaDadosCarregadosId(empresaAtual.id);
     setRegistros(atual => {
       if (!categoriaSolicitada) return novo;
       if (categoriaSolicitada === "exames") {
@@ -907,10 +943,158 @@ export default function Dashboard({ usuario, onSair }: { usuario: Profile; onSai
     return novo;
   }, [categoria, ehAdm, empresaAtual]);
 
+  const sincronizarEntregasEpiPendentes = useCallback(async () => {
+    if (!navigator.onLine || sincronizacaoEpiPendenteEmAndamento.current || entregasEpiPendentes.length === 0) return;
+    sincronizacaoEpiPendenteEmAndamento.current = true;
+    setEstaOnline(true);
+    let sincronizadas = 0;
+
+    try {
+      for (const entrega of entregasEpiPendentes) {
+        if (!navigator.onLine) {
+          setEstaOnline(false);
+          break;
+        }
+        setEntregasEpiPendentes(atual => atual.map(item => item.id === entrega.id
+          ? { ...item, syncing: true, error: undefined }
+          : item));
+
+        const { data: registrosServidor, error: consultaError } = await supabase.rpc("previx_list_records", {
+          p_company_id: entrega.companyId,
+          p_category: "epis",
+        });
+        if (consultaError) {
+          setEntregasEpiPendentes(atual => atual.map(item => item.id === entrega.id
+            ? { ...item, syncing: false, error: `Não foi possível verificar se a entrega já foi sincronizada: ${consultaError.message}` }
+            : item));
+          if (!navigator.onLine) {
+            setEstaOnline(false);
+            break;
+          }
+          continue;
+        }
+
+        const jaSincronizada = (registrosServidor || []).some((registro: unknown) =>
+          isRecord(registro) && isRecord(registro.payload) && registro.payload.offline_delivery_id === entrega.id);
+        if (jaSincronizada) {
+          setEntregasEpiPendentes(atual => atual.filter(item => item.id !== entrega.id));
+          sincronizadas += 1;
+          continue;
+        }
+
+        if (entrega.invoice && entrega.invoicePath && !entrega.invoiceUploaded) {
+          const extensao = entrega.invoice.name.split(".").pop()?.toLowerCase() || "";
+          const { error: uploadError } = await supabase.storage
+            .from("previx-documents")
+            .upload(entrega.invoicePath, entrega.invoice, {
+              contentType: entrega.invoice.type || TIPOS_DOCUMENTOS[extensao],
+              upsert: false,
+            });
+          if (uploadError) {
+            const { data: arquivoExistente, error: arquivoConsultaError } = await supabase.storage
+              .from("previx-documents")
+              .createSignedUrl(entrega.invoicePath, 60);
+            if (arquivoConsultaError || !arquivoExistente?.signedUrl) {
+              setEntregasEpiPendentes(atual => atual.map(item => item.id === entrega.id
+                ? { ...item, syncing: false, error: `Não foi possível sincronizar a nota fiscal: ${uploadError.message}` }
+                : item));
+              if (!navigator.onLine) {
+                setEstaOnline(false);
+                break;
+              }
+              continue;
+            }
+          }
+          setEntregasEpiPendentes(atual => atual.map(item => item.id === entrega.id
+            ? { ...item, invoiceUploaded: true }
+            : item));
+        }
+
+        const { data: recordId, error: deliveryError } = await supabase.rpc("previx_create_epi_delivery", {
+          p_company_id: entrega.companyId,
+          p_employee_id: entrega.employeeId,
+          p_employee_pin: "",
+          p_payload: entrega.payload,
+          p_hand_signature: entrega.signature,
+          p_consent: true,
+          p_biometric_token: null,
+        });
+        if (deliveryError || !recordId) {
+          const { data: registrosApósFalha, error: consultaApósFalhaError } = await supabase.rpc("previx_list_records", {
+            p_company_id: entrega.companyId,
+            p_category: "epis",
+          });
+          const gravadaApesarDaFalha = !consultaApósFalhaError && (registrosApósFalha || []).some((registro: unknown) =>
+            isRecord(registro) && isRecord(registro.payload) && registro.payload.offline_delivery_id === entrega.id);
+          if (gravadaApesarDaFalha) {
+            setEntregasEpiPendentes(atual => atual.filter(item => item.id !== entrega.id));
+            sincronizadas += 1;
+            continue;
+          }
+          setEntregasEpiPendentes(atual => atual.map(item => item.id === entrega.id
+            ? {
+              ...item,
+              syncing: false,
+              error: deliveryError
+                ? `A entrega continua pendente: ${deliveryError.message}`
+                : "O Supabase não confirmou o registro; a entrega continua pendente.",
+            }
+            : item));
+          if (!navigator.onLine) {
+            setEstaOnline(false);
+            break;
+          }
+          continue;
+        }
+
+        setEntregasEpiPendentes(atual => atual.filter(item => item.id !== entrega.id));
+        sincronizadas += 1;
+      }
+    } finally {
+      sincronizacaoEpiPendenteEmAndamento.current = false;
+    }
+
+    if (sincronizadas > 0) {
+      setMensagem(`${sincronizadas} entrega(s) de EPI offline sincronizada(s) com sucesso.`);
+      void carregarRegistros(true);
+    }
+  }, [carregarRegistros, entregasEpiPendentes]);
+
   useEffect(() => {
     void carregarRegistros();
     return () => { requestId.current += 1; };
   }, [carregarRegistros]);
+  useEffect(() => {
+    const ficarOffline = () => {
+      setEstaOnline(false);
+      setMetodoConfirmacaoEpi("assinatura");
+      setPinConfirmacao("");
+      setPinVerificado(false);
+      setWebAuthnToken("");
+      setWebAuthnVerificadoEm("");
+    };
+    const ficarOnline = () => {
+      setEstaOnline(true);
+      void carregarRegistros(true);
+      void sincronizarEntregasEpiPendentes();
+    };
+    setEstaOnline(navigator.onLine);
+    window.addEventListener("offline", ficarOffline);
+    window.addEventListener("online", ficarOnline);
+    return () => {
+      window.removeEventListener("offline", ficarOffline);
+      window.removeEventListener("online", ficarOnline);
+    };
+  }, [carregarRegistros, sincronizarEntregasEpiPendentes]);
+  useEffect(() => {
+    if (entregasEpiPendentes.length === 0) return;
+    const avisarAntesDeSair = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", avisarAntesDeSair);
+    return () => window.removeEventListener("beforeunload", avisarAntesDeSair);
+  }, [entregasEpiPendentes.length]);
   useEffect(() => {
     if (!empresaAtual) {
       empresaCompletaRef.current = null;
@@ -1045,6 +1229,7 @@ export default function Dashboard({ usuario, onSair }: { usuario: Profile; onSai
 
   function abrirNovo() {
     if (categoria === "inicio" || categoria === "empresas") return;
+    setMensagemFuncionarioXml("");
     setArquivoDocumento(null);
     setArquivoNotaFiscalEpi(null);
     if (categoria === "epis") {
@@ -1052,7 +1237,7 @@ export default function Dashboard({ usuario, onSair }: { usuario: Profile; onSai
       setBuscaFuncionarioEpi("");
       setListaFuncionariosEpiAberta(false);
       setPinConfirmacao("");
-      setMetodoConfirmacaoEpi("pin");
+      setMetodoConfirmacaoEpi(navigator.onLine ? "pin" : "assinatura");
       setNomeDigitadoAssinatura("");
       setConsentimento(false);
       setAssinaturaFeita(false);
@@ -1091,8 +1276,154 @@ export default function Dashboard({ usuario, onSair }: { usuario: Profile; onSai
     setModal(true);
   }
 
+  async function importarFuncionarioXml(arquivo: File | null) {
+    if (!arquivo) return;
+    setErro("");
+    setMensagem("");
+    setImportandoFuncionarioXml(true);
+    try {
+      if (!arquivo.name.toLowerCase().endsWith(".xml")) throw new Error("Selecione um arquivo XML do eSocial.");
+      if (arquivo.size > MAX_ESOCIAL_XML_BYTES) throw new Error("O XML excede o limite de 5 MB.");
+      const funcionario = parseEsocialS2200(await arquivo.text());
+      const cpfImportado = funcionario.cpf.replace(/\D/g, "");
+      const existente = registros.funcionarios.find(item => String(item.cpf || "").replace(/\D/g, "") === cpfImportado);
+      if (existente) {
+        throw new Error(`O CPF ${funcionario.cpf} já está cadastrado como ${existente.nome || "funcionário"}.`);
+      }
+
+      setCategoria("funcionarios");
+      setEditando(null);
+      setArquivoDocumento(null);
+      setForm({
+        nome: funcionario.nome,
+        cpf: funcionario.cpf,
+        cargo: funcionario.cargo,
+        setor: "Outro",
+        telefone: funcionario.telefone,
+        admissao: funcionario.admissao,
+      });
+      setPinAutomatico(true);
+      setPinManual("");
+      setPinGerado(null);
+      setFiltroSetor("Todos");
+      setListarTodosFuncionarios(true);
+      setModal(true);
+      setMensagemFuncionarioXml("XML S-2200 validado. Revise os dados, escolha o setor e confirme o cadastro.");
+    } catch (error) {
+      setErro(error instanceof Error ? error.message : "Não foi possível importar o XML S-2200.");
+    } finally {
+      setImportandoFuncionarioXml(false);
+    }
+  }
+
+  async function importarCatXml(arquivo: File | null) {
+    if (!arquivo) return;
+    setErro("");
+    setMensagemCatXml("");
+    setArquivoCatXml(null);
+    setCatXmlArquivado(false);
+    try {
+      if (!arquivo.name.toLowerCase().endsWith(".xml")) throw new Error("Selecione um arquivo XML do eSocial.");
+      if (arquivo.size > MAX_ESOCIAL_XML_BYTES) throw new Error("O XML excede o limite de 5 MB.");
+      const acidente = parseEsocialS2210(await arquivo.text());
+      const cpfImportado = acidente.cpf.replace(/\D/g, "");
+      const funcionario = registros.funcionarios.find(item => String(item.cpf || "").replace(/\D/g, "") === cpfImportado);
+      setCatForm({
+        ...novoFormularioCAT(),
+        ...acidente,
+        funcionarioId: funcionario?.id || "",
+        nome: funcionario?.nome || "",
+        cpf: acidente.cpf,
+        cargo: funcionario?.cargo || "",
+        setor: funcionario?.setor || "",
+        dataAdmissao: funcionario?.admissao || "",
+      });
+      setArquivoCatXml(arquivo);
+      setMensagemCatXml("XML S-2210 importado. Revise os campos e confirme os códigos antes de gerar a minuta.");
+    } catch (error) {
+      setErro(error instanceof Error ? error.message : "Não foi possível importar o XML S-2210.");
+    }
+  }
+
+  async function salvarXmlCatEmDocumentos() {
+    if (!empresaAtual) {
+      setErro("Selecione uma empresa antes de arquivar o XML da CAT.");
+      return;
+    }
+    if (!arquivoCatXml) {
+      setErro("Importe um XML S-2210 válido antes de arquivar.");
+      return;
+    }
+    if (!verificarConexaoParaAlterar()) return;
+
+    setArquivandoCatXml(true);
+    setErro("");
+    setMensagemCatXml("");
+    const arquivoPath = `${empresaAtual.id}/${crypto.randomUUID()}.xml`;
+    try {
+      const { error: uploadError } = await supabase.storage
+        .from("previx-documents")
+        .upload(arquivoPath, arquivoCatXml, {
+          contentType: arquivoCatXml.type || "application/xml",
+          upsert: false,
+        });
+      if (uploadError) {
+        setErro(`Não foi possível enviar o XML: ${uploadError.message}. Verifique se a migration de documentos foi aplicada.`);
+        return;
+      }
+
+      const { data: recordId, error: recordError } = await supabase.rpc("previx_create_record", {
+        p_company_id: empresaAtual.id,
+        p_category: "documentos",
+        p_payload: {
+          titulo: `eSocial CAT S-2210 - ${catForm.nome || catForm.cpf || "Trabalhador"}`,
+          pasta: "Outros",
+          vencimento: null,
+          empresa: empresaAtual.nome,
+          arquivo: arquivoCatXml.name,
+          arquivo_path: arquivoPath,
+          arquivo_tipo: arquivoCatXml.type || "application/xml",
+          arquivo_tamanho: arquivoCatXml.size,
+        },
+      });
+
+      if (recordError || typeof recordId !== "string" || !recordId) {
+        const { error: cleanupError } = await supabase.storage.from("previx-documents").remove([arquivoPath]);
+        const detalheLimpeza = cleanupError ? ` O XML enviado também não pôde ser removido: ${cleanupError.message}` : "";
+        setErro(`Não foi possível registrar o XML em Documentos${recordError ? `: ${recordError.message}` : "."}${detalheLimpeza}`);
+        return;
+      }
+
+      setCatXmlArquivado(true);
+      setMensagemCatXml("XML original arquivado em Documentos > Outros.");
+      await carregarRegistros();
+    } catch (error) {
+      setErro(error instanceof Error ? error.message : "Não foi possível arquivar o XML S-2210.");
+    } finally {
+      setArquivandoCatXml(false);
+    }
+  }
+
+  function verificarConexaoParaAlterar() {
+    if (typeof navigator !== "undefined" && !navigator.onLine) {
+      setEstaOnline(false);
+      setErro("Sem conexão com a internet. Alterações não podem ser salvas no modo offline.");
+      return false;
+    }
+    return true;
+  }
+
+  function sairComSeguranca() {
+    if (entregasEpiPendentes.length > 0) {
+      setErro("Há entregas de EPI aguardando sincronização. Conecte-se e sincronize antes de sair.");
+      return;
+    }
+    onSair();
+  }
+
   async function salvarRegistro(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (!verificarConexaoParaAlterar()) return;
     if (!empresaAtual || categoria === "inicio" || categoria === "empresas") return;
     setSalvando(true);
     setErro("");
@@ -1223,6 +1554,7 @@ export default function Dashboard({ usuario, onSair }: { usuario: Profile; onSai
   }
 
   async function confirmarAgendamentoExame() {
+    if (!verificarConexaoParaAlterar()) return;
     const funcionario = registros.funcionarios.find(item => item.id === funcionarioExameId);
     const clinica = registros.clinicas.find(item => item.id === clinicaExameId) || registros.clinicas[0];
     if (!empresaAtual || !funcionario || !clinica || tiposExameSelecionados.length === 0) {
@@ -1383,6 +1715,8 @@ export default function Dashboard({ usuario, onSair }: { usuario: Profile; onSai
 
   async function salvarEntregaEpi(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    const temConexao = typeof navigator === "undefined" || navigator.onLine;
+    if (!temConexao) setEstaOnline(false);
     if (!empresaAtual) return;
     const funcionario = registros.funcionarios.find(item => item.id === entregaEpi.employeeId);
     if (!funcionario) {
@@ -1391,6 +1725,10 @@ export default function Dashboard({ usuario, onSair }: { usuario: Profile; onSai
     }
     if (!entregaEpi.nome.trim()) {
       setErro("Informe o EPI entregue.");
+      return;
+    }
+    if (!temConexao && metodoConfirmacaoEpi !== "assinatura") {
+      setErro("Sem internet, a entrega só pode ser registrada com assinatura manuscrita e confirmação de recebimento.");
       return;
     }
     if (metodoConfirmacaoEpi === "pin" && !pinVerificado) {
@@ -1427,18 +1765,8 @@ export default function Dashboard({ usuario, onSair }: { usuario: Profile; onSai
         return;
       }
       arquivoNotaFiscalPath = `${empresaAtual.id}/${crypto.randomUUID()}.${extensao}`;
-      const { error: uploadError } = await supabase.storage
-        .from("previx-documents")
-        .upload(arquivoNotaFiscalPath, arquivoNotaFiscalEpi, {
-          contentType: arquivoNotaFiscalEpi.type || TIPOS_DOCUMENTOS[extensao],
-          upsert: false,
-        });
-      if (uploadError) {
-        setErro(`Não foi possível anexar a nota fiscal: ${uploadError.message}. Verifique se a migration de documentos foi aplicada.`);
-        setSalvando(false);
-        return;
-      }
     }
+    const entregaOfflineId = temConexao ? null : crypto.randomUUID();
     const payload = {
       nome: entregaEpi.nome.trim(),
       ca: entregaEpi.ca.trim(),
@@ -1449,6 +1777,10 @@ export default function Dashboard({ usuario, onSair }: { usuario: Profile; onSai
       funcionario: funcionario.nome,
       empresa_id: empresaAtual.id,
       empresa: empresaAtual.nome,
+      ...(entregaOfflineId ? {
+        offline_delivery_id: entregaOfflineId,
+        offline_registrado_em: new Date().toISOString(),
+      } : {}),
       metodoConfirmacao: metodoConfirmacaoEpi,
       nomeDigitado: metodoConfirmacaoEpi === "assinatura" ? nomeDigitadoAssinatura.trim() : undefined,
       pinVerificado: metodoConfirmacaoEpi === "pin",
@@ -1461,6 +1793,50 @@ export default function Dashboard({ usuario, onSair }: { usuario: Profile; onSai
         arquivo_tamanho: arquivoNotaFiscalEpi.size,
       } : {}),
     };
+    if (!temConexao) {
+      if (!entregaOfflineId || !imagemAssinatura) {
+        setErro("Não foi possível capturar a assinatura para a fila offline. Assine novamente antes de continuar.");
+        setSalvando(false);
+        return;
+      }
+      setEntregasEpiPendentes(atual => [...atual, {
+        id: entregaOfflineId,
+        companyId: empresaAtual.id,
+        employeeId: funcionario.id,
+        payload,
+        signature: imagemAssinatura,
+        invoice: arquivoNotaFiscalEpi,
+        invoicePath: arquivoNotaFiscalPath,
+        invoiceUploaded: false,
+        syncing: false,
+      }]);
+      setModal(false);
+      setPinConfirmacao("");
+      setArquivoNotaFiscalEpi(null);
+      setNomeDigitadoAssinatura("");
+      setConsentimento(false);
+      setAssinaturaFeita(false);
+      setPinVerificado(false);
+      setWebAuthnToken("");
+      setWebAuthnVerificadoEm("");
+      setMensagem(`Entrega de ${entregaEpi.nome.trim()} para ${funcionario.nome} guardada temporariamente. Ela será sincronizada quando a internet voltar; mantenha esta página aberta.`);
+      setSalvando(false);
+      return;
+    }
+    if (arquivoNotaFiscalEpi && arquivoNotaFiscalPath) {
+      const extensao = arquivoNotaFiscalEpi.name.split(".").pop()?.toLowerCase() || "";
+      const { error: uploadError } = await supabase.storage
+        .from("previx-documents")
+        .upload(arquivoNotaFiscalPath, arquivoNotaFiscalEpi, {
+          contentType: arquivoNotaFiscalEpi.type || TIPOS_DOCUMENTOS[extensao],
+          upsert: false,
+        });
+      if (uploadError) {
+        setErro(`Não foi possível anexar a nota fiscal: ${uploadError.message}. Verifique se a migration de documentos foi aplicada.`);
+        setSalvando(false);
+        return;
+      }
+    }
     const { data: recordId, error } = await supabase.rpc("previx_create_epi_delivery", {
       p_company_id: empresaAtual.id,
       p_employee_id: funcionario.id,
@@ -1510,6 +1886,7 @@ export default function Dashboard({ usuario, onSair }: { usuario: Profile; onSai
   }
 
   async function excluirRegistro(registro: Registro) {
+    if (!verificarConexaoParaAlterar()) return;
     if (!empresaAtual || categoria === "inicio" || categoria === "empresas") return;
     if (!window.confirm(`Excluir "${registro.nome || registro.titulo || registro.descricao || "este registro"}"?`)) return;
     const { data, error } = await supabase.rpc("previx_delete_record", {
@@ -1548,9 +1925,9 @@ export default function Dashboard({ usuario, onSair }: { usuario: Profile; onSai
   }
 
   function gerarSenhaEmpresa() {
-    const bytes = new Uint32Array(1);
+    const bytes = new Uint8Array(24);
     crypto.getRandomValues(bytes);
-    setEmpresaForm(atual => ({ ...atual, senha: `Previx${String(bytes[0] % 10000).padStart(4, "0")}@` }));
+    setEmpresaForm(atual => ({ ...atual, senha: Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("") }));
   }
 
   function editarEmpresa(empresa: Empresa) {
@@ -1585,6 +1962,7 @@ export default function Dashboard({ usuario, onSair }: { usuario: Profile; onSai
 
   async function salvarEmpresa(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (!verificarConexaoParaAlterar()) return;
     const criandoAutonomo = !empresaEdicaoId && tipoCadastroEmpresa === "autonomo";
     if (criandoAutonomo && empresasAutonomoSelecionadas.length === 0) {
       setErroCadastroEmpresa("Selecione pelo menos um cliente atendido pelo profissional.");
@@ -1595,6 +1973,7 @@ export default function Dashboard({ usuario, onSair }: { usuario: Profile; onSai
     setErroCadastroEmpresa("");
     setErroExclusaoEmpresa("");
     setMensagemEmpresa("");
+    setAcessoTemporarioEmpresa(null);
     setAcessoInicialAutonomo(null);
     setSalvandoEmpresa(true);
     const login = (empresaForm.login || empresaForm.nome)
@@ -1639,7 +2018,15 @@ export default function Dashboard({ usuario, onSair }: { usuario: Profile; onSai
       if (!isEmpresa(result.company)) throw new Error("A API não confirmou a empresa cadastrada.");
       const savedCompany = result.company;
       const isCreation = !empresaEdicaoId;
-      if (isCreation) setAcessoInicialEmpresa({ login, email: empresaForm.email, senha: empresaForm.senha });
+      if (isCreation || empresaForm.senha) {
+        setAcessoTemporarioEmpresa({
+          login,
+          email: empresaForm.email,
+          senha: empresaForm.senha,
+          tipo: isCreation ? "criada" : "redefinida",
+          categoria: "empresa",
+        });
+      }
       setEmpresas(atual => isCreation
         ? [...atual, savedCompany].sort((a, b) => a.nome.localeCompare(b.nome, "pt-BR"))
         : atual.map(item => item.id === savedCompany.id ? savedCompany : item));
@@ -1649,7 +2036,9 @@ export default function Dashboard({ usuario, onSair }: { usuario: Profile; onSai
       }
       setMensagemEmpresa(isCreation
         ? `Empresa "${savedCompany.nome}" cadastrada. Copie os dados de acesso antes de fechar este aviso.`
-        : result.authAccountMissing === true
+        : empresaForm.senha
+          ? `Senha de "${savedCompany.nome}" redefinida. Copie a nova senha agora; ela não será exibida novamente.`
+          : result.authAccountMissing === true
           ? `Empresa "${savedCompany.nome}" atualizada, mas a conta de acesso não existe. Informe uma nova senha ao editar para recriar o login.`
           : `Empresa "${savedCompany.nome}" atualizada. A senha não é armazenada nem exibida; use o campo de senha para redefini-la.`);
       cancelarEdicaoEmpresa();
@@ -1661,6 +2050,7 @@ export default function Dashboard({ usuario, onSair }: { usuario: Profile; onSai
   }
 
   async function excluirEmpresa(empresa: Empresa) {
+    if (!verificarConexaoParaAlterar()) return;
     if (!window.confirm(`Excluir a empresa "${empresa.nome}", o acesso de login e todos os registros associados? Esta ação não pode ser desfeita.`)) return;
     setErro("");
     setMensagem("");
@@ -1771,13 +2161,14 @@ export default function Dashboard({ usuario, onSair }: { usuario: Profile; onSai
     }
   }
 
-  async function copiarAcessoInicialEmpresa() {
-    if (!acessoInicialEmpresa) return;
+  async function copiarAcessoTemporarioEmpresa() {
+    if (!acessoTemporarioEmpresa) return;
     try {
-      await navigator.clipboard.writeText(`Login: ${acessoInicialEmpresa.login}\nE-mail: ${acessoInicialEmpresa.email}\nSenha inicial: ${acessoInicialEmpresa.senha}`);
-      setMensagem("Acesso inicial copiado. Guarde-o com segurança; a senha não será exibida novamente.");
+      await navigator.clipboard.writeText(`Login: ${acessoTemporarioEmpresa.login}\nE-mail: ${acessoTemporarioEmpresa.email}\nNova senha: ${acessoTemporarioEmpresa.senha}`);
+      setAcessoTemporarioEmpresa(null);
+      setMensagem("Dados de acesso copiados. Guarde a nova senha com segurança; ela não será exibida novamente.");
     } catch (error) {
-      setErro(`Não foi possível copiar o acesso inicial: ${error instanceof Error ? error.message : "permissão da área de transferência indisponível."}`);
+      setErro(`Não foi possível copiar os dados de acesso: ${error instanceof Error ? error.message : "permissão da área de transferência indisponível."}`);
     }
   }
 
@@ -1989,6 +2380,7 @@ export default function Dashboard({ usuario, onSair }: { usuario: Profile; onSai
           <div class="field">Quantidade<strong>${escaparHtml(formatarValorRelatorio(registro.quantidade))}</strong></div>
           <div class="field">Data da entrega<strong>${escaparHtml(formatarData(String(registro.data_entrega || "")))}</strong></div>
           ${registro.validade ? `<div class="field">Validade do EPI<strong>${escaparHtml(formatarData(String(registro.validade)))}</strong></div>` : ""}
+          ${registro.offline_registrado_em ? `<div class="field">Capturada offline em<strong>${escaparHtml(new Date(String(registro.offline_registrado_em)).toLocaleString("pt-BR"))}</strong></div>` : ""}
           ${registro.arquivo ? `<div class="field">Nota fiscal anexada<strong>${escaparHtml(formatarValorRelatorio(registro.arquivo))}</strong></div>` : ""}
         </div>
       </section>
@@ -2095,7 +2487,7 @@ export default function Dashboard({ usuario, onSair }: { usuario: Profile; onSai
           <button onClick={() => setCategoria("tecnico")} className={`w-full rounded-xl px-3 py-2.5 text-left text-sm font-bold transition ${categoria === "tecnico" ? "bg-gradient-to-r from-emerald-500 to-teal-600 text-white shadow-md shadow-emerald-950/20" : "text-slate-300 hover:bg-white/10 hover:text-white"}`}>🧑‍🔧 <span className="ml-2">Responsável técnico</span></button>
           {ehAdm && <button onClick={() => setCategoria("empresas")} className={`w-full rounded-xl px-3 py-2.5 text-left text-sm font-bold transition ${categoria === "empresas" ? "bg-gradient-to-r from-emerald-500 to-teal-600 text-white shadow-md shadow-emerald-950/20" : "text-slate-300 hover:bg-white/10 hover:text-white"}`}>🏢 <span className="ml-2">Empresas</span></button>}
         </nav>
-        <button onClick={() => void onSair()} className="mt-4 rounded-xl px-3 py-3 text-left text-sm font-bold text-red-200 transition hover:bg-red-500/15 hover:text-red-100">↪ <span className="ml-2">Sair</span></button>
+        <button onClick={sairComSeguranca} className="mt-4 rounded-xl px-3 py-3 text-left text-sm font-bold text-red-200 transition hover:bg-red-500/15 hover:text-red-100">↪ <span className="ml-2">Sair</span></button>
       </aside>
 
       <div className="md:pl-64">
@@ -2166,16 +2558,8 @@ export default function Dashboard({ usuario, onSair }: { usuario: Profile; onSai
                   Empresa
                   <select
                     value={empresaAtual?.id || ""}
-                    onChange={event => {
-                      setEmpresaAtual(empresas.find(empresa => empresa.id === event.target.value) || null);
-                      setAvisosAbertos(false);
-                      setFuncionarioExameId("");
-                      setBuscaFuncionarioExame("");
-                      setTiposExameSelecionados([]);
-                      setClinicaExameId("");
-                      setBuscaExames("");
-                    }}
-                    disabled={carregandoEmpresas || empresas.length === 0}
+                    onChange={event => selecionarEmpresa(event.target.value)}
+                    disabled={!estaOnline || carregandoEmpresas || empresas.length === 0}
                     className="max-w-48 rounded-lg border border-slate-200 bg-white px-2 py-2 text-sm text-slate-800"
                   >
                     {empresas.length === 0 && <option value="">Nenhuma cadastrada</option>}
@@ -2189,7 +2573,7 @@ export default function Dashboard({ usuario, onSair }: { usuario: Profile; onSai
                   <select
                     value={empresaAtual?.id || ""}
                     onChange={event => selecionarEmpresa(event.target.value)}
-                    disabled={carregandoEmpresas || empresas.length === 0}
+                    disabled={!estaOnline || carregandoEmpresas || empresas.length === 0}
                     className="max-w-48 rounded-lg border border-slate-200 bg-white px-2 py-2 text-sm text-slate-800"
                   >
                     {empresas.length === 0 && <option value="">Nenhum cliente</option>}
@@ -2201,7 +2585,7 @@ export default function Dashboard({ usuario, onSair }: { usuario: Profile; onSai
                 <p className="text-sm font-bold">{usuario.nome || usuario.email}</p>
                 <p className="text-[11px] uppercase text-slate-400">{usuario.tipo}</p>
               </div>
-              <button onClick={() => void onSair()} className="rounded-lg border border-slate-200 px-3 py-2 text-xs font-bold text-slate-600 hover:bg-slate-50 md:hidden">Sair</button>
+              <button onClick={sairComSeguranca} className="rounded-lg border border-slate-200 px-3 py-2 text-xs font-bold text-slate-600 hover:bg-slate-50 md:hidden">Sair</button>
             </div>
           </div>
         </header>
@@ -2216,6 +2600,35 @@ export default function Dashboard({ usuario, onSair }: { usuario: Profile; onSai
         </nav>
 
         <main className="mx-auto max-w-7xl p-4 md:p-8">
+          {!estaOnline && (
+            <div role="status" aria-live="polite" className="mb-4 rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950">
+              <strong>Sem conexão com a internet.</strong>{" "}
+              {empresaDadosCarregadosId === empresaAtual?.id
+                ? `Consulta disponível apenas para dados carregados nesta sessão. Não feche nem recarregue esta página; alterações estão desativadas.${entregasEpiPendentes.length ? ` ${entregasEpiPendentes.length} entrega(s) de EPI aguardando sincronização.` : ""}`
+                : "Ainda não há dados desta empresa carregados nesta sessão. Reconecte-se para consultar o painel."}
+            </div>
+          )}
+          {entregasEpiPendentes.length > 0 && (
+            <section role="status" aria-live="polite" className="mb-4 rounded-xl border border-sky-300 bg-sky-50 p-4 text-sky-950">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h2 className="font-black">Entregas de EPI aguardando sincronização</h2>
+                  <p className="mt-1 text-sm">As entregas ficam apenas na memória desta página. Não feche nem recarregue até a sincronização terminar.</p>
+                </div>
+                <button type="button" onClick={() => void sincronizarEntregasEpiPendentes()} disabled={!estaOnline || entregasEpiPendentes.some(item => item.syncing)} className="rounded-lg bg-sky-800 px-3 py-2 text-sm font-bold text-white disabled:cursor-not-allowed disabled:opacity-50">
+                  {entregasEpiPendentes.some(item => item.syncing) ? "Sincronizando..." : "Sincronizar agora"}
+                </button>
+              </div>
+              <ul className="mt-3 space-y-2 text-sm">
+                {entregasEpiPendentes.map(entrega => (
+                  <li key={entrega.id} className="rounded-lg bg-white/80 p-2">
+                    <strong>{String(entrega.payload.nome || "EPI")} — {String(entrega.payload.funcionario || "Funcionário")}</strong>
+                    <span className="ml-2">{entrega.syncing ? "Enviando..." : entrega.error || "Pendente"}</span>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
           {erro && <div role="alert" className="mb-4 rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-800">{erro}</div>}
           {mensagem && <div role="status" className="mb-4 rounded-xl border border-green-200 bg-green-50 p-3 text-sm text-green-800">{mensagem}</div>}
           {pinGerado && (
@@ -2224,16 +2637,16 @@ export default function Dashboard({ usuario, onSair }: { usuario: Profile; onSai
               <button onClick={() => setPinGerado(null)} className="rounded-lg bg-amber-200 px-3 py-2 text-sm font-bold">Entendi</button>
             </section>
           )}
-          {acessoInicialEmpresa && categoria === "empresas" && (
+          {acessoTemporarioEmpresa && categoria === "empresas" && (
             <section role="status" className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-300 bg-amber-50 p-4 text-amber-950">
               <div>
-                <p className="font-black">Acesso inicial da empresa — copie agora</p>
-                <p className="mt-1 text-sm">Login: <b>{acessoInicialEmpresa.login}</b> · E-mail: <b>{acessoInicialEmpresa.email}</b> · Senha: <b className="font-mono">{acessoInicialEmpresa.senha}</b></p>
-                <p className="mt-1 text-xs">A senha aparece somente nesta sessão e não é salva como texto no banco.</p>
+                <p className="font-black">{acessoTemporarioEmpresa.tipo === "criada" ? `Acesso inicial ${acessoTemporarioEmpresa.categoria === "autonomo" ? "do profissional autônomo" : "da empresa"} — copie agora` : "Senha redefinida — copie agora"}</p>
+                <p className="mt-1 text-sm">Login: <b>{acessoTemporarioEmpresa.login}</b> · E-mail: <b>{acessoTemporarioEmpresa.email}</b> · Senha: <b className="font-mono">{acessoTemporarioEmpresa.senha}</b></p>
+                <p className="mt-1 text-xs">A nova senha aparece somente nesta sessão; o Supabase Auth não permite recuperar a senha anterior.</p>
               </div>
               <div className="flex gap-2">
-                <button type="button" onClick={() => void copiarAcessoInicialEmpresa()} className="rounded-lg bg-amber-200 px-3 py-2 text-sm font-bold">Copiar acesso</button>
-                <button type="button" onClick={() => setAcessoInicialEmpresa(null)} className="rounded-lg bg-white px-3 py-2 text-sm font-bold">Fechar</button>
+                <button type="button" onClick={() => void copiarAcessoTemporarioEmpresa()} className="rounded-lg bg-amber-200 px-3 py-2 text-sm font-bold">Copiar acesso</button>
+                <button type="button" onClick={() => setAcessoTemporarioEmpresa(null)} className="rounded-lg bg-white px-3 py-2 text-sm font-bold">Fechar</button>
               </div>
             </section>
           )}
@@ -2414,7 +2827,7 @@ export default function Dashboard({ usuario, onSair }: { usuario: Profile; onSai
                   <p className="text-xs text-slate-500 sm:col-span-2">{tipoCadastroEmpresa === "autonomo" ? "O acesso do profissional fica limitado aos clientes selecionados e a senha é gerenciada pelo Supabase Auth." : "A senha é gerenciada pelo Supabase Auth e nunca é gravada nem exibida na lista. Deixe vazia ao editar para mantê-la."}</p>
                   {erroCadastroEmpresa && <p role="alert" className="rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-800 sm:col-span-2">{erroCadastroEmpresa}</p>}
                   <div className="flex gap-2 sm:col-span-2">
-                    <button type="submit" disabled={salvandoEmpresa || (tipoCadastroEmpresa === "autonomo" && empresasAutonomoSelecionadas.length === 0)} className="rounded-xl bg-gradient-to-r from-teal-600 to-blue-600 px-5 py-3 font-bold text-white disabled:opacity-60">{salvandoEmpresa ? "Salvando..." : empresaEdicaoId ? "Salvar alterações" : tipoCadastroEmpresa === "autonomo" ? "Cadastrar Autônomo" : "Cadastrar Empresa"}</button>
+                    <button type="submit" disabled={!estaOnline || salvandoEmpresa || (tipoCadastroEmpresa === "autonomo" && empresasAutonomoSelecionadas.length === 0)} className="rounded-xl bg-gradient-to-r from-teal-600 to-blue-600 px-5 py-3 font-bold text-white disabled:opacity-60">{salvandoEmpresa ? "Salvando..." : empresaEdicaoId ? "Salvar alterações" : tipoCadastroEmpresa === "autonomo" ? "Cadastrar Autônomo" : "Cadastrar Empresa"}</button>
                     {empresaEdicaoId && <button type="button" onClick={cancelarEdicaoEmpresa} className="rounded-xl bg-slate-100 px-5 py-3 font-bold text-slate-700">Cancelar</button>}
                   </div>
                 </form>
@@ -2430,7 +2843,7 @@ export default function Dashboard({ usuario, onSair }: { usuario: Profile; onSai
                   }).map(empresa => (
                     <article key={empresa.id} className={`rounded-2xl border bg-gradient-to-br from-emerald-50 via-teal-50 to-lime-50 p-5 shadow-sm ${empresaAtual?.id === empresa.id ? "border-emerald-600 ring-2 ring-emerald-100" : "border-emerald-200"}`}>
                       <div className="flex flex-wrap items-start justify-between gap-3">
-                        <button type="button" onClick={() => { setEmpresaAtual(empresa); setCategoria("inicio"); }} className="min-w-0 flex-1 text-left">
+                        <button type="button" onClick={() => { selecionarEmpresa(empresa.id); setCategoria("inicio"); }} className="min-w-0 flex-1 text-left">
                           <span className="text-2xl">🏢</span>
                           <span className="mt-2 block font-black">{empresa.nome}</span>
                           <span className="mt-1 block text-sm text-slate-500">CNPJ: {empresa.cnpj || "—"} · Responsável: {empresa.responsavel || "—"}</span>
@@ -2448,7 +2861,7 @@ export default function Dashboard({ usuario, onSair }: { usuario: Profile; onSai
                             if (window.confirm(`Reativar o acesso de "${empresa.nome}"?`)) void atualizarAcessoEmpresa(empresa, "unblock");
                           }} disabled={empresaAcessoSalvandoId === empresa.id} className="rounded-lg bg-emerald-100 px-3 py-2 text-xs font-bold text-emerald-800 disabled:cursor-not-allowed disabled:opacity-60">{empresaAcessoSalvandoId === empresa.id ? "Reativando..." : "Reativar acesso"}</button>
                           : <button type="button" onClick={() => abrirBloqueioEmpresa(empresa)} disabled={empresaAcessoSalvandoId === empresa.id} className="rounded-lg bg-amber-100 px-3 py-2 text-xs font-bold text-amber-900 disabled:cursor-not-allowed disabled:opacity-60">Bloquear acesso</button>}
-                        <button type="button" onClick={() => void excluirEmpresa(empresa)} disabled={empresaExcluindoId === empresa.id} className="rounded-lg bg-red-50 px-3 py-2 text-xs font-bold text-red-700 disabled:cursor-wait disabled:opacity-60">{empresaExcluindoId === empresa.id ? "Excluindo..." : "Excluir"}</button>
+                        <button type="button" onClick={() => void excluirEmpresa(empresa)} disabled={!estaOnline || empresaExcluindoId === empresa.id} className="rounded-lg bg-red-50 px-3 py-2 text-xs font-bold text-red-700 disabled:cursor-not-allowed disabled:opacity-60">{empresaExcluindoId === empresa.id ? "Excluindo..." : "Excluir"}</button>
                         <button type="button" onClick={() => void copiarLoginEmpresa(empresa)} className="rounded-lg bg-teal-50 px-3 py-2 text-xs font-bold text-teal-800">Copiar login e e-mail</button>
                       </div>
                     </article>
@@ -2562,7 +2975,7 @@ export default function Dashboard({ usuario, onSair }: { usuario: Profile; onSai
                               {registrosExameEmDia.map(exame => (
                                 <li key={exame.id} className="flex items-start justify-between gap-2 rounded-xl bg-slate-50 p-3 text-sm">
                                   <span className="min-w-0">🩺 <b>{exame.funcionario || exame.nome}</b><span className="block pl-6 text-xs text-slate-500">{exame.tipo} · {exame.clinica || "Clínica não informada"}</span></span>
-                                  <button type="button" onClick={() => void excluirRegistro(exame)} className="shrink-0 rounded-lg bg-red-50 px-2.5 py-1.5 text-xs font-bold text-red-700">Excluir</button>
+                                  <button type="button" onClick={() => void excluirRegistro(exame)} disabled={!estaOnline} className="shrink-0 rounded-lg bg-red-50 px-2.5 py-1.5 text-xs font-bold text-red-700 disabled:opacity-50">Excluir</button>
                                 </li>
                               ))}
                             </ul>
@@ -2621,7 +3034,7 @@ export default function Dashboard({ usuario, onSair }: { usuario: Profile; onSai
                             })}
                           </div>
                         </div>
-                        <button type="button" onClick={() => void confirmarAgendamentoExame()} disabled={salvando || !funcionarioSelecionadoExame || !clinicaSelecionadaExame || tiposExameSelecionados.length === 0} className="mt-5 w-full rounded-xl bg-gradient-to-r from-teal-600 to-blue-600 px-4 py-4 text-sm font-black text-white shadow-sm disabled:cursor-not-allowed disabled:opacity-50">
+                        <button type="button" onClick={() => void confirmarAgendamentoExame()} disabled={!estaOnline || salvando || !funcionarioSelecionadoExame || !clinicaSelecionadaExame || tiposExameSelecionados.length === 0} className="mt-5 w-full rounded-xl bg-gradient-to-r from-teal-600 to-blue-600 px-4 py-4 text-sm font-black text-white shadow-sm disabled:cursor-not-allowed disabled:opacity-50">
                           {salvando ? "Agendando..." : `✅ Confirmar agendamento - ${formatarData(diaExameSelecionado)}`}
                         </button>
                       </section>
@@ -2651,8 +3064,8 @@ export default function Dashboard({ usuario, onSair }: { usuario: Profile; onSai
                                     </div>
                                   </div>
                                   <div className="flex gap-2">
-                                    <button type="button" onClick={() => abrirEditar(exame)} className="rounded-lg bg-slate-100 px-3 py-2 text-xs font-bold text-slate-700">Editar</button>
-                                    <button type="button" onClick={() => void excluirRegistro(exame)} className="rounded-lg bg-red-50 px-3 py-2 text-xs font-bold text-red-700">Excluir</button>
+                                    <button type="button" onClick={() => abrirEditar(exame)} disabled={!estaOnline} className="rounded-lg bg-slate-100 px-3 py-2 text-xs font-bold text-slate-700 disabled:opacity-50">Editar</button>
+                                    <button type="button" onClick={() => void excluirRegistro(exame)} disabled={!estaOnline} className="rounded-lg bg-red-50 px-3 py-2 text-xs font-bold text-red-700 disabled:opacity-50">Excluir</button>
                                   </div>
                                 </div>
                               </article>
@@ -2673,7 +3086,30 @@ export default function Dashboard({ usuario, onSair }: { usuario: Profile; onSai
                 </div>
                 <div className="flex flex-wrap gap-2">
                   <button onClick={() => imprimirRelatorio(titulo)} className="rounded-xl border border-teal-700 px-4 py-2.5 text-sm font-bold text-teal-800 hover:bg-teal-50">📄 Gerar PDF</button>
-                  <button onClick={abrirNovo} className="rounded-xl bg-teal-700 px-4 py-2.5 text-sm font-bold text-white hover:bg-teal-800">
+                  {categoria === "funcionarios" && (
+                    <>
+                      <input
+                        ref={funcionarioXmlInputRef}
+                        type="file"
+                        accept=".xml,application/xml,text/xml"
+                        className="hidden"
+                        onChange={event => {
+                          const arquivo = event.target.files?.[0] || null;
+                          event.target.value = "";
+                          void importarFuncionarioXml(arquivo);
+                        }}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => funcionarioXmlInputRef.current?.click()}
+                        disabled={!estaOnline || importandoFuncionarioXml}
+                        className="rounded-xl border border-teal-700 px-4 py-2.5 text-sm font-bold text-teal-800 hover:bg-teal-50 disabled:opacity-50"
+                      >
+                        {importandoFuncionarioXml ? "Lendo XML..." : "Importar S-2200 XML"}
+                      </button>
+                    </>
+                  )}
+                  <button onClick={abrirNovo} disabled={!estaOnline && categoria !== "epis"} className="rounded-xl bg-teal-700 px-4 py-2.5 text-sm font-bold text-white hover:bg-teal-800 disabled:cursor-not-allowed disabled:opacity-50">
                     {categoria === "epis" ? "＋ Registrar entrega de EPI" : categoria === "tecnico" ? "Editar dados técnicos" : `+ Cadastrar ${CATEGORIAS.find(item => item.id === categoria)?.singular}`}
                   </button>
                 </div>
@@ -2737,6 +3173,9 @@ export default function Dashboard({ usuario, onSair }: { usuario: Profile; onSai
                 <div className="mb-3 flex flex-wrap gap-2">
                   <button type="button" onClick={() => {
                     setErro("");
+                    setArquivoCatXml(null);
+                    setCatXmlArquivado(false);
+                    setMensagemCatXml("");
                     setCatForm(novoFormularioCAT());
                     setCatModalAberto(true);
                   }} className="rounded-lg bg-teal-700 px-3 py-2 text-sm font-bold text-white hover:bg-teal-800">📄 Gerar documento de CAT</button>
@@ -2833,6 +3272,11 @@ export default function Dashboard({ usuario, onSair }: { usuario: Profile; onSai
                                   📎 {categoria === "epis" ? "Nota fiscal de compra" : "Abrir arquivo"}: {registro.arquivo}
                                 </button>
                               )}
+                              {categoria === "epis" && registro.offline_registrado_em && (
+                                <p className="font-semibold text-amber-800">
+                                  Capturada offline no dispositivo em {new Date(String(registro.offline_registrado_em)).toLocaleString("pt-BR")}.
+                                </p>
+                              )}
                               {categoria === "epis" && registro.assinatura && (
                                 <>
                                   <p className="font-semibold text-teal-800">
@@ -2847,8 +3291,8 @@ export default function Dashboard({ usuario, onSair }: { usuario: Profile; onSai
                             </div>
                           </div>
                           {categoria === "epis" ? <button onClick={() => imprimirTermoEpi(registro)} className="rounded-lg bg-teal-50 px-3 py-2 text-xs font-bold text-teal-800">📄 Termo PDF</button> : <div className="flex gap-2">
-                            <button onClick={() => abrirEditar(registro)} className="rounded-lg bg-slate-100 px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-200">Editar</button>
-                            <button onClick={() => void excluirRegistro(registro)} className="rounded-lg bg-red-50 px-3 py-2 text-xs font-bold text-red-700 hover:bg-red-100">Excluir</button>
+                            <button onClick={() => abrirEditar(registro)} disabled={!estaOnline} className="rounded-lg bg-slate-100 px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-200 disabled:opacity-50">Editar</button>
+                            <button onClick={() => void excluirRegistro(registro)} disabled={!estaOnline} className="rounded-lg bg-red-50 px-3 py-2 text-xs font-bold text-red-700 hover:bg-red-100 disabled:opacity-50">Excluir</button>
                           </div>}
                         </div>
                       </article>
@@ -2942,7 +3386,7 @@ export default function Dashboard({ usuario, onSair }: { usuario: Profile; onSai
                 <div className="grid gap-2 sm:grid-cols-3">
                   {([
                     ["pin", "PIN do funcionário"],
-                    ["webauthn", "Autenticador do dispositivo"],
+                    ["webauthn", "Autenticador WebAuthn"],
                     ["assinatura", "Assinatura manuscrita"],
                   ] as const).map(([metodo, rotulo]) => (
                     <label key={metodo} className={`flex cursor-pointer items-start gap-2 rounded-lg border p-3 text-xs font-semibold ${metodoConfirmacaoEpi === metodo ? "border-teal-600 bg-teal-50 text-teal-900" : "border-slate-200 text-slate-600"}`}>
@@ -2951,6 +3395,7 @@ export default function Dashboard({ usuario, onSair }: { usuario: Profile; onSai
                         name="metodoConfirmacaoEpi"
                         value={metodo}
                         checked={metodoConfirmacaoEpi === metodo}
+                        disabled={!estaOnline && metodo !== "assinatura"}
                         onChange={() => {
                           setMetodoConfirmacaoEpi(metodo);
                           setPinConfirmacao("");
@@ -2965,12 +3410,13 @@ export default function Dashboard({ usuario, onSair }: { usuario: Profile; onSai
                     </label>
                   ))}
                 </div>
+                {!estaOnline && <p className="mt-3 rounded-lg bg-amber-50 p-3 text-xs text-amber-900">Sem conexão: use assinatura manuscrita e confirmação de recebimento. A entrega ficará pendente até a internet voltar; PIN e WebAuthn exigem validação online.</p>}
                 {metodoConfirmacaoEpi === "pin" && (
                   <>
                     <label className="mt-3 block text-xs font-bold text-slate-600">PIN de 4 dígitos
                       <input required inputMode="numeric" autoComplete="off" maxLength={4} pattern="[0-9]{4}" value={pinConfirmacao} onChange={event => { setPinConfirmacao(event.target.value.replace(/\D/g, "").slice(0, 4)); setPinVerificado(false); }} className={`${INPUT_CLASS} mt-1`} />
                     </label>
-                    <button type="button" onClick={() => void verificarPinEntrega()} disabled={verificandoPin || !entregaEpi.employeeId || pinConfirmacao.length !== 4} className="mt-2 rounded-lg bg-teal-700 px-4 py-2 text-sm font-bold text-white disabled:opacity-50">
+                    <button type="button" onClick={() => void verificarPinEntrega()} disabled={!estaOnline || verificandoPin || !entregaEpi.employeeId || pinConfirmacao.length !== 4} className="mt-2 rounded-lg bg-teal-700 px-4 py-2 text-sm font-bold text-white disabled:opacity-50">
                       {verificandoPin ? "Verificando..." : "Verificar PIN"}
                     </button>
                     {pinVerificado && <p role="status" className="mt-2 text-sm font-bold text-green-700">PIN verificado no Supabase.</p>}
@@ -2981,11 +3427,11 @@ export default function Dashboard({ usuario, onSair }: { usuario: Profile; onSai
                     <label className="mt-3 block text-xs font-bold text-slate-600">PIN para primeiro cadastro do autenticador (se solicitado)
                       <input inputMode="numeric" autoComplete="off" maxLength={4} pattern="[0-9]{4}" value={pinConfirmacao} onChange={event => setPinConfirmacao(event.target.value.replace(/\D/g, "").slice(0, 4))} className={`${INPUT_CLASS} mt-1`} />
                     </label>
-                    <button type="button" onClick={() => void coletarAutenticador()} disabled={!entregaEpi.employeeId || coletandoBiometria || !!webAuthnToken} className="mt-2 rounded-lg bg-teal-700 px-4 py-2 text-sm font-bold text-white disabled:opacity-50">
-                      {coletandoBiometria ? "Aguardando dispositivo..." : webAuthnToken ? "Autenticador verificado" : "Autenticar neste dispositivo"}
+                    <button type="button" onClick={() => void coletarAutenticador()} disabled={!estaOnline || !entregaEpi.employeeId || coletandoBiometria || !!webAuthnToken} className="mt-2 rounded-lg bg-teal-700 px-4 py-2 text-sm font-bold text-white disabled:opacity-50">
+                      {coletandoBiometria ? "Aguardando autenticador..." : webAuthnToken ? "Autenticador verificado" : "Cadastrar / autenticar"}
                     </button>
                     {webAuthnVerificadoEm && <p role="status" className="mt-2 text-sm font-bold text-green-700">Verificação local WebAuthn confirmada · {new Date(webAuthnVerificadoEm).toLocaleString("pt-BR")}</p>}
-                    <p className="mt-2 text-xs text-slate-500">Depois do cadastro inicial, o autenticador pode validar a entrega sozinho. A verificação é criptográfica no servidor.</p>
+                    <p className="mt-2 text-xs text-slate-500">Pode usar autenticador integrado ou chave USB compatível com FIDO2/WebAuthn. Leitores USB genéricos sem esse suporte não funcionam diretamente pelo navegador. Após o cadastro inicial, o autenticador pode validar a entrega sozinho.</p>
                   </>
                 )}
                 {metodoConfirmacaoEpi === "assinatura" && (
@@ -3025,9 +3471,9 @@ export default function Dashboard({ usuario, onSair }: { usuario: Profile; onSai
                 <input required type="checkbox" checked={consentimento} onChange={event => setConsentimento(event.target.checked)} className="mt-0.5" />
                 Confirmo que o funcionário recebeu o EPI descrito e autorizou o registro desta confirmação.
               </label>
-              <p className="mt-3 rounded-lg bg-sky-50 p-3 text-xs text-sky-900">A entrega pode ser validada por uma única opção: PIN, autenticador do dispositivo ou assinatura manuscrita. A confirmação de recebimento continua obrigatória.</p>
+              <p className="mt-3 rounded-lg bg-sky-50 p-3 text-xs text-sky-900">A entrega pode ser validada por uma única opção: PIN, autenticador do dispositivo ou assinatura manuscrita. A confirmação de recebimento continua obrigatória. Offline, somente assinatura manuscrita fica disponível.</p>
               <div className="mt-5 flex gap-2">
-                <button type="submit" disabled={salvando || (metodoConfirmacaoEpi === "pin" && !pinVerificado) || (metodoConfirmacaoEpi === "webauthn" && !webAuthnToken) || (metodoConfirmacaoEpi === "assinatura" && (!assinaturaFeita || !entregaEpi.employeeId || nomeDigitadoAssinatura.trim().toLocaleLowerCase("pt-BR") !== (registros.funcionarios.find(item => item.id === entregaEpi.employeeId)?.nome || "").trim().toLocaleLowerCase("pt-BR"))) || !consentimento} className="flex-1 rounded-xl bg-teal-700 px-4 py-3 font-bold text-white disabled:opacity-60">{salvando ? "Registrando..." : "Salvar entrega"}</button>
+                <button type="submit" disabled={(!estaOnline && metodoConfirmacaoEpi !== "assinatura") || salvando || (metodoConfirmacaoEpi === "pin" && !pinVerificado) || (metodoConfirmacaoEpi === "webauthn" && !webAuthnToken) || (metodoConfirmacaoEpi === "assinatura" && (!assinaturaFeita || !entregaEpi.employeeId || nomeDigitadoAssinatura.trim().toLocaleLowerCase("pt-BR") !== (registros.funcionarios.find(item => item.id === entregaEpi.employeeId)?.nome || "").trim().toLocaleLowerCase("pt-BR"))) || !consentimento} className="flex-1 rounded-xl bg-teal-700 px-4 py-3 font-bold text-white disabled:opacity-60">{salvando ? "Registrando..." : !estaOnline ? "Guardar pendente" : "Salvar entrega"}</button>
                 <button type="button" onClick={() => setModal(false)} className="rounded-xl bg-slate-100 px-4 py-3 font-bold text-slate-700">Cancelar</button>
               </div>
             </form>
@@ -3037,6 +3483,9 @@ export default function Dashboard({ usuario, onSair }: { usuario: Profile; onSai
               <h2 className="text-lg font-black">{editando ? "Editar" : "Cadastrar"} {CATEGORIAS.find(item => item.id === categoria)?.singular}</h2>
               <button type="button" onClick={() => setModal(false)} aria-label="Fechar" className="rounded-lg px-3 py-1 text-xl text-slate-500 hover:bg-slate-100">×</button>
             </div>
+            {categoria === "funcionarios" && mensagemFuncionarioXml && (
+              <p role="status" className="mb-3 rounded-lg border border-teal-200 bg-teal-50 p-3 text-xs font-medium text-teal-900">{mensagemFuncionarioXml}</p>
+            )}
             <div className="grid gap-3 sm:grid-cols-2">
               {CAMPOS[categoria as Categoria].map(campo => (
                 <label key={campo.chave} className={`block text-xs font-bold text-slate-600 ${campo.tipo === "textarea" ? "sm:col-span-2" : ""}`}>
@@ -3090,7 +3539,7 @@ export default function Dashboard({ usuario, onSair }: { usuario: Profile; onSai
               </label>
             )}
             <div className="mt-5 flex gap-2">
-              <button type="submit" disabled={salvando} className="flex-1 rounded-xl bg-teal-700 px-4 py-3 font-bold text-white disabled:opacity-60">{salvando ? "Salvando..." : "Salvar"}</button>
+              <button type="submit" disabled={!estaOnline || salvando} className="flex-1 rounded-xl bg-teal-700 px-4 py-3 font-bold text-white disabled:opacity-60">{salvando ? "Salvando..." : "Salvar"}</button>
               <button type="button" onClick={() => setModal(false)} className="rounded-xl bg-slate-100 px-4 py-3 font-bold text-slate-700">Cancelar</button>
             </div>
           </form>
@@ -3111,6 +3560,43 @@ export default function Dashboard({ usuario, onSair }: { usuario: Profile; onSai
             <p className="mb-4 rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs text-amber-950">
               Este documento é uma minuta de apoio. Ele não é transmitido ao eSocial e não substitui o evento oficial S-2210.
             </p>
+            <section className="mb-4 rounded-xl border border-slate-200 bg-white/70 p-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  ref={catXmlInputRef}
+                  type="file"
+                  accept=".xml,application/xml,text/xml"
+                  className="hidden"
+                  onChange={event => {
+                    const arquivo = event.target.files?.[0] || null;
+                    event.target.value = "";
+                    void importarCatXml(arquivo);
+                  }}
+                />
+                <button
+                  type="button"
+                  onClick={() => catXmlInputRef.current?.click()}
+                  className="rounded-lg border border-teal-700 px-3 py-2 text-sm font-bold text-teal-800 hover:bg-teal-50"
+                >
+                  Importar XML S-2210
+                </button>
+                {arquivoCatXml && (
+                  <>
+                    <span className="max-w-full truncate text-xs text-slate-600">{arquivoCatXml.name}</span>
+                    <button
+                      type="button"
+                      onClick={() => void salvarXmlCatEmDocumentos()}
+                      disabled={!estaOnline || arquivandoCatXml || catXmlArquivado}
+                      className="rounded-lg bg-slate-800 px-3 py-2 text-sm font-bold text-white disabled:opacity-50"
+                    >
+                      {catXmlArquivado ? "XML arquivado" : arquivandoCatXml ? "Arquivando XML..." : "Salvar XML em Documentos"}
+                    </button>
+                  </>
+                )}
+              </div>
+              {mensagemCatXml && <p role="status" className="mt-2 text-xs font-medium text-teal-800">{mensagemCatXml}</p>}
+              <p className="mt-2 text-xs text-slate-500">Importação de evento oficial para preenchimento da minuta. Revise as informações; este sistema não transmite o evento ao eSocial.</p>
+            </section>
             <div className="grid gap-3 sm:grid-cols-2">
               <label className="text-xs font-bold text-slate-600">Funcionário cadastrado (opcional)
                 <select value={catForm.funcionarioId} onChange={event => {
@@ -3168,7 +3654,7 @@ export default function Dashboard({ usuario, onSair }: { usuario: Profile; onSai
               </label>
               <label className="text-xs font-bold text-slate-600">Tipo de local
                 <select value={catForm.localTipo} onChange={event => setCatForm(atual => ({ ...atual, localTipo: event.target.value }))} className={`${INPUT_CLASS} mt-1`}>
-                  <option>Estabelecimento do empregador</option><option>Estabelecimento de terceiros</option><option>Via pública</option><option>Área rural</option><option>Outros</option>
+                  <option>Estabelecimento do empregador</option><option>Estabelecimento de terceiros</option><option>Via pública</option><option>Área rural</option><option>Embarcação</option><option>Outros</option>
                 </select>
               </label>
               <label className="text-xs font-bold text-slate-600">Endereço do local

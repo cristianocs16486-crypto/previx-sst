@@ -103,7 +103,7 @@ begin
   if to_regprocedure('public.previx_list_records_unfiltered(uuid,text)') is null then
     execute 'alter function public.previx_list_records(uuid, text) rename to previx_list_records_unfiltered';
   end if;
-end
+end;
 $$;
 
 -- Preserve the existing validations while centralizing company authorization.
@@ -139,7 +139,7 @@ begin
   if v_updated_count < 4 then
     raise exception 'Foram atualizadas somente % funções de acesso a empresas.', v_updated_count;
   end if;
-end
+end;
 $$;
 
 create or replace function public.previx_list_records(

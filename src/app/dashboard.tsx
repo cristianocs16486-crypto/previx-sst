@@ -34,6 +34,41 @@ const MOTIVOS_BLOQUEIO_EMPRESA = [
 
 type MetodoConfirmacaoEpi = "pin" | "webauthn" | "assinatura";
 
+type CatForm = {
+  tipo: string;
+  emitente: string;
+  funcionarioId: string;
+  nome: string;
+  cpf: string;
+  cargo: string;
+  setor: string;
+  matricula: string;
+  dataAdmissao: string;
+  dataAcidente: string;
+  horaAcidente: string;
+  horasTrabalhadas: string;
+  naturezaAcidente: string;
+  localTipo: string;
+  enderecoLocal: string;
+  municipio: string;
+  uf: string;
+  descricao: string;
+  parteCorpo: string;
+  agenteCausador: string;
+  houveAtendimento: string;
+  internacao: string;
+  duracaoTratamento: string;
+  afastamento: string;
+  obito: string;
+  dataObito: string;
+  diagnostico: string;
+  cid: string;
+  naturezaLesao: string;
+  medico: string;
+  conselho: string;
+  ufConselho: string;
+  dataAtendimento: string;
+};
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -302,6 +337,44 @@ function dataHoje() {
   return new Date().toISOString().slice(0, 10);
 }
 
+function novoFormularioCAT(): CatForm {
+  return {
+    tipo: "Inicial",
+    emitente: "Empregador",
+    funcionarioId: "",
+    nome: "",
+    cpf: "",
+    cargo: "",
+    setor: "",
+    matricula: "",
+    dataAdmissao: "",
+    dataAcidente: dataLocalISO(new Date()),
+    horaAcidente: "",
+    horasTrabalhadas: "",
+    naturezaAcidente: "Típico",
+    localTipo: "Estabelecimento do empregador",
+    enderecoLocal: "",
+    municipio: "",
+    uf: "",
+    descricao: "",
+    parteCorpo: "",
+    agenteCausador: "",
+    houveAtendimento: "Sim",
+    internacao: "Não",
+    duracaoTratamento: "",
+    afastamento: "Não",
+    obito: "Não",
+    dataObito: "",
+    diagnostico: "",
+    cid: "",
+    naturezaLesao: "",
+    medico: "",
+    conselho: "",
+    ufConselho: "",
+    dataAtendimento: "",
+  };
+}
+
 function dataLocalISO(data: Date) {
   const ano = data.getFullYear();
   const mes = String(data.getMonth() + 1).padStart(2, "0");
@@ -560,6 +633,8 @@ export default function Dashboard({ usuario, onSair }: { usuario: Profile; onSai
   const [busca, setBusca] = useState("");
   const [listarTodosFuncionarios, setListarTodosFuncionarios] = useState(false);
   const [modal, setModal] = useState(false);
+  const [catModalAberto, setCatModalAberto] = useState(false);
+  const [catForm, setCatForm] = useState<CatForm>(novoFormularioCAT);
   const [editando, setEditando] = useState<Registro | null>(null);
   const [form, setForm] = useState<Record<string, any>>({});
   const [carregandoEmpresas, setCarregandoEmpresas] = useState(true);
@@ -1650,6 +1725,90 @@ export default function Dashboard({ usuario, onSair }: { usuario: Profile; onSai
     reportWindow.document.close();
   }
 
+  function imprimirCAT(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!empresaAtual) {
+      setErro("Selecione uma empresa antes de gerar a CAT.");
+      return;
+    }
+
+    const campoCAT = (rotulo: string, valor: string) =>
+      `<div class="field">${escaparHtml(rotulo)}<strong>${escaparHtml(valor || "—")}</strong></div>`;
+    const secaoCAT = (titulo: string, campos: string) => `
+      <section class="section">
+        <div class="section-heading"><div><p class="eyebrow">COMUNICAÇÃO DE ACIDENTE DE TRABALHO</p><h2>${escaparHtml(titulo)}</h2></div></div>
+        <div class="field-grid">${campos}</div>
+      </section>`;
+    const conteudo = `
+      <div class="technical-note"><strong>Documento de apoio — não transmitido ao eSocial</strong>Confira os dados e os prazos legais. Esta minuta não é protocolo oficial nem substitui o envio do evento S-2210 ao eSocial.</div>
+      ${secaoCAT("Identificação do acidente", [
+        campoCAT("Tipo de comunicação", catForm.tipo),
+        campoCAT("Emitente", catForm.emitente),
+        campoCAT("Natureza do acidente", catForm.naturezaAcidente),
+        campoCAT("Data do acidente", formatarData(catForm.dataAcidente)),
+        campoCAT("Horário", catForm.horaAcidente),
+        campoCAT("Horas trabalhadas antes do acidente", catForm.horasTrabalhadas),
+        campoCAT("Local", catForm.localTipo),
+        campoCAT("Endereço do local", catForm.enderecoLocal),
+        campoCAT("Município", catForm.municipio),
+        campoCAT("UF", catForm.uf),
+        campoCAT("Agente causador", catForm.agenteCausador),
+        campoCAT("Parte do corpo atingida", catForm.parteCorpo),
+        campoCAT("Descrição do acidente", catForm.descricao),
+      ].join(""))}
+      ${secaoCAT("Identificação do trabalhador", [
+        campoCAT("Nome", catForm.nome),
+        campoCAT("CPF", catForm.cpf),
+        campoCAT("Matrícula", catForm.matricula),
+        campoCAT("Cargo", catForm.cargo),
+        campoCAT("Setor", catForm.setor),
+        campoCAT("Data de admissão", formatarData(catForm.dataAdmissao)),
+      ].join(""))}
+      ${secaoCAT("Atendimento médico", [
+        campoCAT("Houve atendimento médico", catForm.houveAtendimento),
+        campoCAT("Houve internação", catForm.internacao),
+        campoCAT("Duração provável do tratamento (dias)", catForm.duracaoTratamento),
+        campoCAT("Afastamento do trabalho", catForm.afastamento),
+        campoCAT("Diagnóstico provável", catForm.diagnostico),
+        campoCAT("CID-10", catForm.cid),
+        campoCAT("Natureza da lesão", catForm.naturezaLesao),
+        campoCAT("Data do atendimento", formatarData(catForm.dataAtendimento)),
+        campoCAT("Profissional de saúde", catForm.medico),
+        campoCAT("Conselho / registro", catForm.conselho),
+        campoCAT("UF do conselho", catForm.ufConselho),
+      ].join(""))}
+      ${secaoCAT("Informações complementares", [
+        campoCAT("Houve óbito", catForm.obito),
+        campoCAT("Data do óbito", formatarData(catForm.dataObito)),
+      ].join(""))}
+      <section class="section"><div class="section-heading"><div><p class="eyebrow">CONFERÊNCIA</p><h2>Responsáveis</h2></div></div>
+        <div class="signatures"><div class="signature-line">Representante do empregador · assinatura e data</div><div class="signature-line">Responsável pelas informações médicas · assinatura e registro, quando aplicável</div></div>
+      </section>
+      <p class="technical-note">Revise a classificação, os dados cadastrais e os códigos exigidos no leiaute vigente do eSocial antes de transmitir o evento S-2210.</p>`;
+    const urlLogo = escaparHtml(new URL("/logo.png", window.location.origin).toString());
+    const dataEmissao = new Date().toLocaleString("pt-BR");
+    const html = criarDocumentoPdf({
+      titulo: "CAT — Comunicação de Acidente de Trabalho",
+      finalidade: "Minuta de apoio para organizar os dados do acidente e revisar antes da comunicação oficial.",
+      identificador: "MINUTA CAT · eSOCIAL S-2210",
+      empresa: empresaAtual,
+      urlLogo,
+      dataEmissao,
+      conteudo,
+    });
+    const reportWindow = window.open("", "_blank");
+    if (!reportWindow) {
+      setErro("O navegador bloqueou a nova aba. Permita pop-ups para gerar a CAT.");
+      return;
+    }
+    reportWindow.opener = null;
+    reportWindow.document.open();
+    reportWindow.document.write(html);
+    reportWindow.document.close();
+    setCatModalAberto(false);
+    setCatForm(novoFormularioCAT());
+  }
+
   function imprimirTermoEpi(registro: Registro) {
     if (!empresaAtual) return;
     const assinatura = typeof registro.assinaturaImg === "string"
@@ -2351,6 +2510,11 @@ export default function Dashboard({ usuario, onSair }: { usuario: Profile; onSai
 
               {categoria === "documentos" && (
                 <div className="mb-3 flex flex-wrap gap-2">
+                  <button type="button" onClick={() => {
+                    setErro("");
+                    setCatForm(novoFormularioCAT());
+                    setCatModalAberto(true);
+                  }} className="rounded-lg bg-teal-700 px-3 py-2 text-sm font-bold text-white hover:bg-teal-800">📄 Gerar documento de CAT</button>
                   <select value={pastaAtual} onChange={event => setPastaAtual(event.target.value)} className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm">
                     {["Todas", "PGR", "PCMSO", "ASO / Exames", "Laudos", "Treinamentos", "Outros"].map(pasta => <option key={pasta}>{pasta}</option>)}
                   </select>
@@ -2706,6 +2870,151 @@ export default function Dashboard({ usuario, onSair }: { usuario: Profile; onSai
             </div>
           </form>
           )}
+        </div>
+      )}
+
+      {catModalAberto && (
+        <div className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/60 p-0 sm:items-center sm:p-4" role="presentation" onMouseDown={event => { if (event.target === event.currentTarget) setCatModalAberto(false); }}>
+          <form onSubmit={imprimirCAT} className="max-h-[94vh] w-full max-w-3xl overflow-y-auto rounded-t-2xl border border-emerald-200 bg-gradient-to-br from-emerald-50 via-teal-50 to-lime-50 p-5 shadow-2xl sm:rounded-2xl">
+            <div className="mb-4 flex items-center justify-between gap-3">
+              <div>
+                <h2 className="text-xl font-black">Gerar documento de CAT</h2>
+                <p className="mt-1 text-xs text-slate-600">Preencha os dados e revise antes de imprimir ou salvar como PDF.</p>
+              </div>
+              <button type="button" onClick={() => setCatModalAberto(false)} aria-label="Fechar" className="rounded-lg px-3 py-1 text-xl text-slate-500 hover:bg-slate-100">×</button>
+            </div>
+            <p className="mb-4 rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs text-amber-950">
+              Este documento é uma minuta de apoio. Ele não é transmitido ao eSocial e não substitui o evento oficial S-2210.
+            </p>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <label className="text-xs font-bold text-slate-600">Funcionário cadastrado (opcional)
+                <select value={catForm.funcionarioId} onChange={event => {
+                  const funcionario = registros.funcionarios.find(item => item.id === event.target.value);
+                  setCatForm(atual => ({
+                    ...atual,
+                    funcionarioId: event.target.value,
+                    nome: funcionario?.nome || "",
+                    cpf: funcionario?.cpf || "",
+                    cargo: funcionario?.cargo || "",
+                    setor: funcionario?.setor || "",
+                    dataAdmissao: funcionario?.admissao || "",
+                  }));
+                }} className={`${INPUT_CLASS} mt-1`}>
+                  <option value="">Preencher manualmente</option>
+                  {registros.funcionarios.map(funcionario => <option key={funcionario.id} value={funcionario.id}>{funcionario.nome}{funcionario.cpf ? ` · ${funcionario.cpf}` : ""}</option>)}
+                </select>
+              </label>
+              <label className="text-xs font-bold text-slate-600">Tipo de comunicação
+                <select value={catForm.tipo} onChange={event => setCatForm(atual => ({ ...atual, tipo: event.target.value }))} className={`${INPUT_CLASS} mt-1`}>
+                  <option>Inicial</option><option>Reabertura</option><option>Comunicação de óbito</option>
+                </select>
+              </label>
+              <label className="text-xs font-bold text-slate-600">Nome do trabalhador *
+                <input required value={catForm.nome} onChange={event => setCatForm(atual => ({ ...atual, nome: event.target.value }))} className={`${INPUT_CLASS} mt-1`} />
+              </label>
+              <label className="text-xs font-bold text-slate-600">CPF *
+                <input required value={catForm.cpf} onChange={event => setCatForm(atual => ({ ...atual, cpf: event.target.value }))} maxLength={14} placeholder="000.000.000-00" className={`${INPUT_CLASS} mt-1`} />
+              </label>
+              <label className="text-xs font-bold text-slate-600">Cargo
+                <input value={catForm.cargo} onChange={event => setCatForm(atual => ({ ...atual, cargo: event.target.value }))} className={`${INPUT_CLASS} mt-1`} />
+              </label>
+              <label className="text-xs font-bold text-slate-600">Setor
+                <input value={catForm.setor} onChange={event => setCatForm(atual => ({ ...atual, setor: event.target.value }))} className={`${INPUT_CLASS} mt-1`} />
+              </label>
+              <label className="text-xs font-bold text-slate-600">Matrícula no eSocial
+                <input value={catForm.matricula} onChange={event => setCatForm(atual => ({ ...atual, matricula: event.target.value }))} className={`${INPUT_CLASS} mt-1`} />
+              </label>
+              <label className="text-xs font-bold text-slate-600">Data de admissão
+                <input type="date" value={catForm.dataAdmissao} onChange={event => setCatForm(atual => ({ ...atual, dataAdmissao: event.target.value }))} className={`${INPUT_CLASS} mt-1`} />
+              </label>
+              <label className="text-xs font-bold text-slate-600">Data do acidente *
+                <input required type="date" value={catForm.dataAcidente} onChange={event => setCatForm(atual => ({ ...atual, dataAcidente: event.target.value }))} className={`${INPUT_CLASS} mt-1`} />
+              </label>
+              <label className="text-xs font-bold text-slate-600">Horário do acidente *
+                <input required type="time" value={catForm.horaAcidente} onChange={event => setCatForm(atual => ({ ...atual, horaAcidente: event.target.value }))} className={`${INPUT_CLASS} mt-1`} />
+              </label>
+              <label className="text-xs font-bold text-slate-600">Horas trabalhadas antes do acidente
+                <input type="number" min="0" max="24" value={catForm.horasTrabalhadas} onChange={event => setCatForm(atual => ({ ...atual, horasTrabalhadas: event.target.value }))} className={`${INPUT_CLASS} mt-1`} />
+              </label>
+              <label className="text-xs font-bold text-slate-600">Natureza do acidente
+                <select value={catForm.naturezaAcidente} onChange={event => setCatForm(atual => ({ ...atual, naturezaAcidente: event.target.value }))} className={`${INPUT_CLASS} mt-1`}>
+                  <option>Típico</option><option>Trajeto</option><option>Doença ocupacional</option>
+                </select>
+              </label>
+              <label className="text-xs font-bold text-slate-600">Tipo de local
+                <select value={catForm.localTipo} onChange={event => setCatForm(atual => ({ ...atual, localTipo: event.target.value }))} className={`${INPUT_CLASS} mt-1`}>
+                  <option>Estabelecimento do empregador</option><option>Estabelecimento de terceiros</option><option>Via pública</option><option>Área rural</option><option>Outros</option>
+                </select>
+              </label>
+              <label className="text-xs font-bold text-slate-600">Endereço do local
+                <input value={catForm.enderecoLocal} onChange={event => setCatForm(atual => ({ ...atual, enderecoLocal: event.target.value }))} className={`${INPUT_CLASS} mt-1`} />
+              </label>
+              <label className="text-xs font-bold text-slate-600">Município
+                <input value={catForm.municipio} onChange={event => setCatForm(atual => ({ ...atual, municipio: event.target.value }))} className={`${INPUT_CLASS} mt-1`} />
+              </label>
+              <label className="text-xs font-bold text-slate-600">UF
+                <input maxLength={2} value={catForm.uf} onChange={event => setCatForm(atual => ({ ...atual, uf: event.target.value.toUpperCase() }))} className={`${INPUT_CLASS} mt-1`} />
+              </label>
+              <label className="text-xs font-bold text-slate-600">Agente causador
+                <input value={catForm.agenteCausador} onChange={event => setCatForm(atual => ({ ...atual, agenteCausador: event.target.value }))} className={`${INPUT_CLASS} mt-1`} />
+              </label>
+              <label className="text-xs font-bold text-slate-600">Parte do corpo atingida
+                <input value={catForm.parteCorpo} onChange={event => setCatForm(atual => ({ ...atual, parteCorpo: event.target.value }))} className={`${INPUT_CLASS} mt-1`} />
+              </label>
+              <label className="text-xs font-bold text-slate-600">Emitente da CAT
+                <select value={catForm.emitente} onChange={event => setCatForm(atual => ({ ...atual, emitente: event.target.value }))} className={`${INPUT_CLASS} mt-1`}>
+                  <option>Empregador</option><option>Trabalhador</option><option>Dependente</option><option>Sindicato</option><option>Médico</option><option>Autoridade pública</option>
+                </select>
+              </label>
+              <label className="text-xs font-bold text-slate-600 sm:col-span-2">Descrição do acidente *
+                <textarea required value={catForm.descricao} onChange={event => setCatForm(atual => ({ ...atual, descricao: event.target.value }))} className={`${INPUT_CLASS} mt-1 min-h-24`} />
+              </label>
+              <label className="text-xs font-bold text-slate-600">Houve atendimento médico?
+                <select value={catForm.houveAtendimento} onChange={event => setCatForm(atual => ({ ...atual, houveAtendimento: event.target.value }))} className={`${INPUT_CLASS} mt-1`}><option>Sim</option><option>Não</option></select>
+              </label>
+              <label className="text-xs font-bold text-slate-600">Houve internação?
+                <select value={catForm.internacao} onChange={event => setCatForm(atual => ({ ...atual, internacao: event.target.value }))} className={`${INPUT_CLASS} mt-1`}><option>Não</option><option>Sim</option></select>
+              </label>
+              <label className="text-xs font-bold text-slate-600">Duração provável do tratamento (dias)
+                <input type="number" min="0" value={catForm.duracaoTratamento} onChange={event => setCatForm(atual => ({ ...atual, duracaoTratamento: event.target.value }))} className={`${INPUT_CLASS} mt-1`} />
+              </label>
+              <label className="text-xs font-bold text-slate-600">Afastamento do trabalho?
+                <select value={catForm.afastamento} onChange={event => setCatForm(atual => ({ ...atual, afastamento: event.target.value }))} className={`${INPUT_CLASS} mt-1`}><option>Não</option><option>Sim</option></select>
+              </label>
+              <label className="text-xs font-bold text-slate-600">Diagnóstico provável
+                <input value={catForm.diagnostico} onChange={event => setCatForm(atual => ({ ...atual, diagnostico: event.target.value }))} className={`${INPUT_CLASS} mt-1`} />
+              </label>
+              <label className="text-xs font-bold text-slate-600">CID-10
+                <input value={catForm.cid} onChange={event => setCatForm(atual => ({ ...atual, cid: event.target.value }))} className={`${INPUT_CLASS} mt-1`} />
+              </label>
+              <label className="text-xs font-bold text-slate-600">Natureza da lesão
+                <input value={catForm.naturezaLesao} onChange={event => setCatForm(atual => ({ ...atual, naturezaLesao: event.target.value }))} className={`${INPUT_CLASS} mt-1`} />
+              </label>
+              <label className="text-xs font-bold text-slate-600">Data do atendimento
+                <input type="date" value={catForm.dataAtendimento} onChange={event => setCatForm(atual => ({ ...atual, dataAtendimento: event.target.value }))} className={`${INPUT_CLASS} mt-1`} />
+              </label>
+              <label className="text-xs font-bold text-slate-600">Médico / profissional de saúde
+                <input value={catForm.medico} onChange={event => setCatForm(atual => ({ ...atual, medico: event.target.value }))} className={`${INPUT_CLASS} mt-1`} />
+              </label>
+              <label className="text-xs font-bold text-slate-600">Conselho e número de registro
+                <input value={catForm.conselho} onChange={event => setCatForm(atual => ({ ...atual, conselho: event.target.value }))} placeholder="CRM, CRO etc." className={`${INPUT_CLASS} mt-1`} />
+              </label>
+              <label className="text-xs font-bold text-slate-600">UF do conselho
+                <input maxLength={2} value={catForm.ufConselho} onChange={event => setCatForm(atual => ({ ...atual, ufConselho: event.target.value.toUpperCase() }))} className={`${INPUT_CLASS} mt-1`} />
+              </label>
+              <label className="text-xs font-bold text-slate-600">Houve óbito?
+                <select value={catForm.obito} onChange={event => setCatForm(atual => ({ ...atual, obito: event.target.value }))} className={`${INPUT_CLASS} mt-1`}><option>Não</option><option>Sim</option></select>
+              </label>
+              {catForm.obito === "Sim" && <label className="text-xs font-bold text-slate-600">Data do óbito *
+                <input required type="date" value={catForm.dataObito} onChange={event => setCatForm(atual => ({ ...atual, dataObito: event.target.value }))} className={`${INPUT_CLASS} mt-1`} />
+              </label>}
+            </div>
+            {erro && <p role="alert" className="mt-3 rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-800">{erro}</p>}
+            <div className="mt-5 flex flex-wrap justify-end gap-2">
+              <button type="button" onClick={() => setCatModalAberto(false)} className="rounded-xl bg-slate-100 px-4 py-3 font-bold text-slate-700">Cancelar</button>
+              <button type="submit" className="rounded-xl bg-teal-700 px-5 py-3 font-bold text-white hover:bg-teal-800">Gerar documento / Imprimir</button>
+            </div>
+          </form>
         </div>
       )}
 

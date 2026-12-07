@@ -5,6 +5,8 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 type CompanyInput = {
+  tipo?: string;
+  empresaIds?: string[];
   id?: string;
   nome?: string;
   cnpj?: string;
@@ -145,6 +147,65 @@ function isMissingAuthUser(error: { code?: string; message?: string }) {
   return error.code === "user_not_found" || /user not found/i.test(error.message || "");
 }
 
+async function cadastrarAutonomo(admin: SupabaseClient, body: CompanyInput) {
+  const nome = body.nome?.trim();
+  const email = body.email?.trim().toLowerCase();
+  const empresaIds = Array.isArray(body.empresaIds) ? Array.from(new Set(body.empresaIds)) : [];
+  if (!nome || !email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    throw new ApiError("Informe o nome do profissional e um e-mail válido para a conta Supabase Auth.", 400);
+  }
+  if (typeof body.senha !== "string" || body.senha.length < 6) {
+    throw new ApiError("A senha inicial deve conter pelo menos seis caracteres.", 400);
+  }
+  if (empresaIds.length === 0 || empresaIds.some(id => !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(id))) {
+    throw new ApiError("Selecione pelo menos um cliente válido atendido pelo profissional.", 400);
+  }
+
+  const { data: empresas, error: empresasError } = await admin
+    .from("empresas")
+    .select("id")
+    .in("id", empresaIds)
+    .eq("status", "Ativa");
+  if (empresasError) throw new Error(`Não foi possível validar os clientes selecionados: ${empresasError.message}`);
+  if ((empresas || []).length !== empresaIds.length) {
+    throw new ApiError("Um ou mais clientes selecionados estão inativos ou não existem.", 400);
+  }
+
+  const { data: authData, error: authError } = await admin.auth.admin.createUser({
+    email,
+    password: body.senha,
+    email_confirm: true,
+    user_metadata: { nome, tipo: "autonomo" },
+  });
+  if (authError || !authData.user) {
+    throw new Error(`Não foi possível criar a conta do profissional autônomo: ${authError?.message || "usuário ausente."}`);
+  }
+
+  const { error: profileError } = await admin.from("profiles").upsert({
+    id: authData.user.id,
+    email,
+    nome,
+    tipo: "autonomo",
+    empresa_id: null,
+  }, { onConflict: "id" });
+  if (profileError) {
+    const { error: rollbackError } = await admin.auth.admin.deleteUser(authData.user.id);
+    throw new Error(`A conta Auth foi criada, mas o perfil não pôde ser vinculado: ${profileError.message}${rollbackError ? ` A limpeza da conta falhou: ${rollbackError.message}` : ""}`);
+  }
+
+  const { error: acessosError } = await admin.from("previx_autonomo_empresas").insert(
+    empresaIds.map(companyId => ({ profile_id: authData.user.id, company_id: companyId })),
+  );
+  if (acessosError) {
+    const { error: rollbackError } = await admin.auth.admin.deleteUser(authData.user.id);
+    throw new Error(`O perfil foi criado, mas os clientes não puderam ser vinculados: ${acessosError.message}${rollbackError ? ` A limpeza da conta falhou: ${rollbackError.message}` : ""}`);
+  }
+
+  return NextResponse.json({
+    autonomo: { id: authData.user.id, nome, email, tipo: "autonomo" },
+  }, { status: 201 });
+}
+
 export async function POST(request: NextRequest) {
   try {
     const admin = await getAdminClient(request);
@@ -153,6 +214,10 @@ export async function POST(request: NextRequest) {
       body = await request.json() as CompanyInput;
     } catch {
       throw new ApiError("Corpo da solicitação inválido.", 400);
+    }
+    if (body.tipo === "autonomo") return await cadastrarAutonomo(admin, body);
+    if (body.tipo !== undefined && body.tipo !== "empresa") {
+      throw new ApiError("Tipo de cadastro inválido.", 400);
     }
     const validated = validInput(body, true);
     if (validated.error || !validated.value) return NextResponse.json({ error: validated.error }, { status: 400 });

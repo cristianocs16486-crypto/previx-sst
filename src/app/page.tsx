@@ -194,7 +194,7 @@ export default function Page() {
     return <main className="flex min-h-screen items-center justify-center bg-slate-100 p-6 font-bold text-slate-600">Carregando PREVIX...</main>;
   }
   if (!usuario) return <Login onEntrar={profile => { setErro(""); setUsuario(profile); }} erroInicial={erro} />;
-  if (usuario.tipo === "adm" || usuario.tipo === "empresa") return <Dashboard usuario={usuario} onSair={sair} />;
+  if (usuario.tipo === "adm" || usuario.tipo === "empresa" || usuario.tipo === "autonomo") return <Dashboard usuario={usuario} onSair={sair} />;
 
   return (
     <main className="flex min-h-screen items-center justify-center bg-slate-100 p-6">

@@ -40,8 +40,30 @@ export async function getEmployeeContext(
     .eq("id", user.id)
     .single();
   if (profileError || !profile) throw new Error("Perfil do usuário não encontrado.");
-  if (profile.tipo !== "adm" && (profile.tipo !== "empresa" || profile.empresa_id !== companyId)) {
+  let canAccessCompany = profile.tipo === "adm"
+    || (profile.tipo === "empresa" && profile.empresa_id === companyId);
+  if (profile.tipo === "autonomo") {
+    const { data: access, error: accessError } = await admin
+      .from("previx_autonomo_empresas")
+      .select("company_id")
+      .eq("profile_id", user.id)
+      .eq("company_id", companyId)
+      .maybeSingle();
+    if (accessError) throw new Error(`Não foi possível validar o acesso ao cliente: ${accessError.message}`);
+    canAccessCompany = Boolean(access);
+  }
+  if (!canAccessCompany) {
     throw new Error("Acesso não autorizado para esta empresa.");
+  }
+  if (profile.tipo !== "adm") {
+    const { data: company, error: companyError } = await admin
+      .from("empresas")
+      .select("id")
+      .eq("id", companyId)
+      .eq("status", "Ativa")
+      .maybeSingle();
+    if (companyError) throw new Error(`Não foi possível validar o status do cliente: ${companyError.message}`);
+    if (!company) throw new Error("O acesso a este cliente está indisponível.");
   }
 
   const { data: employee, error: employeeError } = await admin

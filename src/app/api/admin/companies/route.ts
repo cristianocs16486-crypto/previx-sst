@@ -163,6 +163,10 @@ function isMissingAuthUser(error: { code?: string; message?: string }) {
   return error.code === "user_not_found" || /user not found/i.test(error.message || "");
 }
 
+function isDuplicateAuthEmail(error: { code?: string; message?: string }) {
+  return error.code === "email_exists" || /already (?:been )?registered/i.test(error.message || "");
+}
+
 async function cadastrarAutonomo(admin: SupabaseClient, body: CompanyInput) {
   const nome = body.nome?.trim();
   const email = body.email?.trim().toLowerCase();
@@ -274,7 +278,14 @@ async function cadastrarEmpresaConsultoria(
   });
   if (authError || !authData.user) {
     const { error: rollbackError } = await admin.from("empresas").delete().eq("id", company.id);
-    throw new Error(`A empresa foi cadastrada, mas a conta Auth não pôde ser criada: ${authError?.message || "usuário ausente."}${rollbackError ? ` A limpeza também falhou: ${rollbackError.message}` : ""}`);
+    const mensagemEmailDuplicado = authError && isDuplicateAuthEmail(authError)
+      ? "Este e-mail já está cadastrado no PREVIX. Informe um e-mail exclusivo para o cliente; não reutilize o e-mail da sua conta de autônomo."
+      : `Não foi possível criar a conta do cliente: ${authError?.message || "usuário ausente."}`;
+    if (rollbackError) {
+      throw new Error(`${mensagemEmailDuplicado} A limpeza do cadastro da empresa também falhou: ${rollbackError.message}`);
+    }
+    if (authError && isDuplicateAuthEmail(authError)) throw new ApiError(`${mensagemEmailDuplicado} O cadastro da empresa foi cancelado.`, 409);
+    throw new Error(`${mensagemEmailDuplicado} O cadastro da empresa foi cancelado.`);
   }
 
   const { error: profileError } = await admin.from("profiles").upsert({

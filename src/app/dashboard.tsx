@@ -2062,6 +2062,10 @@ export default function Dashboard({ usuario, onSair }: { usuario: Profile; onSai
     setMensagem("");
     setMensagemEmpresa("");
     setAcessoTemporarioEmpresa(null);
+    if (empresaClienteForm.email.trim().toLowerCase() === usuario.email.trim().toLowerCase()) {
+      setErro("Esse e-mail já é usado pela sua conta de autônomo. Informe um e-mail exclusivo para o cliente.");
+      return;
+    }
     setSalvandoEmpresa(true);
     try {
       const { data: sessionData, error: sessionError } = await supabase.auth.getSession();
@@ -2974,8 +2978,9 @@ export default function Dashboard({ usuario, onSair }: { usuario: Profile; onSai
                   <label className="text-xs font-bold text-slate-600">Telefone
                     <input type="tel" value={empresaClienteForm.telefone} onChange={event => setEmpresaClienteForm(atual => ({ ...atual, telefone: event.target.value }))} className={`${INPUT_CLASS} mt-1`} />
                   </label>
-                  <label className="text-xs font-bold text-slate-600">Login (e-mail de acesso) *
+                  <label className="text-xs font-bold text-slate-600">Login (e-mail exclusivo do cliente) *
                     <input required type="email" autoComplete="email" value={empresaClienteForm.email} onChange={event => setEmpresaClienteForm(atual => ({ ...atual, email: event.target.value }))} className={`${INPUT_CLASS} mt-1`} />
+                    <span className="mt-1 block font-normal text-slate-500">Use um e-mail diferente do seu login de autônomo. Cada conta precisa de um e-mail único.</span>
                   </label>
                   <label className="text-xs font-bold text-slate-600">Senha inicial *
                     <span className="mt-1 flex gap-2">

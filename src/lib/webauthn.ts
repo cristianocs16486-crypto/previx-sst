@@ -41,7 +41,7 @@ export async function getEmployeeContext(
     .single();
   if (profileError || !profile) throw new Error("Perfil do usuário não encontrado.");
   let canAccessCompany = profile.tipo === "adm"
-    || (profile.tipo === "empresa" && profile.empresa_id === companyId);
+    || ((profile.tipo === "empresa" || profile.tipo === "empresa_consultoria") && profile.empresa_id === companyId);
   if (profile.tipo === "autonomo") {
     const { data: access, error: accessError } = await admin
       .from("previx_autonomo_empresas")

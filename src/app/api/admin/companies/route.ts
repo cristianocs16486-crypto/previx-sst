@@ -20,6 +20,12 @@ type CompanyInput = {
   accessAction?: "block" | "unblock";
 };
 
+type RequestContext = {
+  userId: string;
+  tipo: string;
+  url: string;
+};
+
 class ApiError extends Error {
   constructor(message: string, readonly status: number) {
     super(message);
@@ -50,7 +56,7 @@ function getSupabaseConfig() {
   return { url, anonKey };
 }
 
-async function getAdminClient(request: NextRequest): Promise<SupabaseClient> {
+async function getRequestContext(request: NextRequest): Promise<RequestContext> {
   const token = request.headers.get("authorization")?.replace(/^Bearer\s+/i, "");
   if (!token) throw new ApiError("Sessão não autenticada.", 401);
 
@@ -77,8 +83,12 @@ async function getAdminClient(request: NextRequest): Promise<SupabaseClient> {
     });
     throw new ApiError("Não foi possível validar o perfil ADM. Tente novamente; se persistir, consulte os logs do servidor.", 500);
   }
-  if (profile?.tipo !== "adm") throw new ApiError("Apenas administradores podem gerenciar empresas.", 403);
+  if (!profile?.tipo) throw new ApiError("Perfil do usuário não encontrado.", 403);
 
+  return { userId: user.id, tipo: profile.tipo, url };
+}
+
+function getServiceRoleClient(url: string) {
   const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SECRET_KEY;
   if (!serviceRoleKey) {
     throw new ApiError("Configure SUPABASE_SERVICE_ROLE_KEY ou SUPABASE_SECRET_KEY no ambiente do servidor.", 500);
@@ -88,6 +98,12 @@ async function getAdminClient(request: NextRequest): Promise<SupabaseClient> {
     serviceRoleKey,
   );
   return createClient(url, serviceRoleKey, { auth: { persistSession: false, autoRefreshToken: false } });
+}
+
+async function getAdminClient(request: NextRequest): Promise<SupabaseClient> {
+  const context = await getRequestContext(request);
+  if (context.tipo !== "adm") throw new ApiError("Apenas administradores podem gerenciar empresas.", 403);
+  return getServiceRoleClient(context.url);
 }
 
 function validInput(body: CompanyInput, creating: boolean) {
@@ -206,15 +222,114 @@ async function cadastrarAutonomo(admin: SupabaseClient, body: CompanyInput) {
   }, { status: 201 });
 }
 
+async function cadastrarEmpresaConsultoria(
+  admin: SupabaseClient,
+  consultantId: string,
+  body: CompanyInput,
+) {
+  const nome = body.nome?.trim();
+  const email = body.email?.trim().toLowerCase();
+  if (!nome || !email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    throw new ApiError("Informe o nome da empresa e um e-mail válido para a conta Supabase Auth.", 400);
+  }
+  if (typeof body.senha !== "string" || body.senha.length < 6) {
+    throw new ApiError("A senha inicial deve conter pelo menos seis caracteres.", 400);
+  }
+
+  let login = (body.login || nome)
+    .trim()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, "")
+    .slice(0, 40);
+  if (login.length < 2) login = "cliente";
+  if (!/^[a-z0-9][a-z0-9._-]{1,39}$/.test(login)) {
+    throw new ApiError("O login deve ter 2 a 40 caracteres minúsculos, sem espaços.", 400);
+  }
+
+  const { data: company, error: companyError } = await admin
+    .from("empresas")
+    .insert({
+      nome,
+      cnpj: body.cnpj?.trim() || null,
+      responsavel: body.responsavel?.trim() || null,
+      telefone: body.telefone?.trim() || null,
+      email,
+      login,
+      status: "Ativa",
+      motivo_bloqueio: null,
+    })
+    .select("id, nome, cnpj, responsavel, telefone, email, login, status, motivo_bloqueio")
+    .single();
+  if (companyError || !company) {
+    throw new Error(`Não foi possível cadastrar a empresa atendida: ${companyError?.message || "registro ausente."}`);
+  }
+
+  const { data: authData, error: authError } = await admin.auth.admin.createUser({
+    email,
+    password: body.senha,
+    email_confirm: true,
+    user_metadata: { nome: body.responsavel?.trim() || nome, empresa_id: company.id, tipo: "empresa_consultoria" },
+  });
+  if (authError || !authData.user) {
+    const { error: rollbackError } = await admin.from("empresas").delete().eq("id", company.id);
+    throw new Error(`A empresa foi cadastrada, mas a conta Auth não pôde ser criada: ${authError?.message || "usuário ausente."}${rollbackError ? ` A limpeza também falhou: ${rollbackError.message}` : ""}`);
+  }
+
+  const { error: profileError } = await admin.from("profiles").upsert({
+    id: authData.user.id,
+    email,
+    nome: body.responsavel?.trim() || nome,
+    tipo: "empresa_consultoria",
+    empresa_id: company.id,
+  }, { onConflict: "id" });
+  if (profileError) {
+    const { error: userRollbackError } = await admin.auth.admin.deleteUser(authData.user.id);
+    const { error: companyRollbackError } = await admin.from("empresas").delete().eq("id", company.id);
+    throw new Error(`A conta Auth foi criada, mas o perfil não pôde ser vinculado: ${profileError.message}${userRollbackError ? ` A limpeza do usuário falhou: ${userRollbackError.message}` : ""}${companyRollbackError ? ` A limpeza da empresa falhou: ${companyRollbackError.message}` : ""}`);
+  }
+
+  const { error: companyLinkError } = await admin
+    .from("empresas")
+    .update({ auth_user_id: authData.user.id })
+    .eq("id", company.id);
+  if (companyLinkError) {
+    const { error: userRollbackError } = await admin.auth.admin.deleteUser(authData.user.id);
+    const { error: companyRollbackError } = await admin.from("empresas").delete().eq("id", company.id);
+    throw new Error(`A empresa foi cadastrada, mas a conta não pôde ser vinculada: ${companyLinkError.message}${userRollbackError ? ` A limpeza do usuário falhou: ${userRollbackError.message}` : ""}${companyRollbackError ? ` A limpeza da empresa falhou: ${companyRollbackError.message}` : ""}`);
+  }
+
+  const { error: accessError } = await admin.from("previx_autonomo_empresas").insert({
+    profile_id: consultantId,
+    company_id: company.id,
+  });
+  if (accessError) {
+    const { error: userRollbackError } = await admin.auth.admin.deleteUser(authData.user.id);
+    const { error: companyRollbackError } = await admin.from("empresas").delete().eq("id", company.id);
+    throw new Error(`A empresa foi criada, mas não pôde ser vinculada ao profissional: ${accessError.message}${userRollbackError ? ` A limpeza do usuário falhou: ${userRollbackError.message}` : ""}${companyRollbackError ? ` A limpeza da empresa falhou: ${companyRollbackError.message}` : ""}`);
+  }
+
+  return NextResponse.json({ company }, { status: 201 });
+}
+
 export async function POST(request: NextRequest) {
   try {
-    const admin = await getAdminClient(request);
+    const context = await getRequestContext(request);
+    const admin = getServiceRoleClient(context.url);
     let body: CompanyInput;
     try {
       body = await request.json() as CompanyInput;
     } catch {
       throw new ApiError("Corpo da solicitação inválido.", 400);
     }
+    if (context.tipo === "autonomo") {
+      if (body.tipo !== "empresa_consultoria") {
+        throw new ApiError("Profissionais autônomos só podem cadastrar empresas atendidas.", 403);
+      }
+      return await cadastrarEmpresaConsultoria(admin, context.userId, body);
+    }
+    if (context.tipo !== "adm") throw new ApiError("Apenas administradores e profissionais autônomos podem cadastrar empresas.", 403);
     if (body.tipo === "autonomo") return await cadastrarAutonomo(admin, body);
     if (body.tipo !== undefined && body.tipo !== "empresa") {
       throw new ApiError("Tipo de cadastro inválido.", 400);
@@ -301,13 +416,13 @@ export async function PATCH(request: NextRequest) {
         .from("profiles")
         .select("id, tipo")
         .eq("empresa_id", company.id)
-        .eq("tipo", "empresa");
+        .in("tipo", ["empresa", "empresa_consultoria"]);
       if (profilesLookupError) throw new Error(`Não foi possível consultar os acessos da empresa: ${profilesLookupError.message}`);
       const { data: primaryProfile, error: primaryProfileError } = company.auth_user_id
         ? await admin.from("profiles").select("id, tipo, empresa_id").eq("id", company.auth_user_id).maybeSingle()
         : { data: null, error: null };
       if (primaryProfileError) throw new Error(`Não foi possível validar a conta de acesso principal: ${primaryProfileError.message}`);
-      const primaryProfileBelongsToCompany = primaryProfile?.tipo === "empresa"
+      const primaryProfileBelongsToCompany = (primaryProfile?.tipo === "empresa" || primaryProfile?.tipo === "empresa_consultoria")
         && (!primaryProfile.empresa_id || primaryProfile.empresa_id === company.id);
       const linkedUserId = primaryProfileBelongsToCompany
         ? primaryProfile.id
@@ -321,7 +436,7 @@ export async function PATCH(request: NextRequest) {
           .from("profiles")
           .update({ empresa_id: null })
           .eq("id", linkedUserId)
-          .eq("tipo", "empresa")
+          .in("tipo", ["empresa", "empresa_consultoria"])
           .select("id")
           .maybeSingle();
         if (profileBlockError || !blockedProfile) {
@@ -345,7 +460,7 @@ export async function PATCH(request: NextRequest) {
             .from("profiles")
             .update({ empresa_id: company.id })
             .eq("id", linkedUserId)
-            .eq("tipo", "empresa")).error
+            .in("tipo", ["empresa", "empresa_consultoria"])).error
           : null;
         throw new Error(`Não foi possível atualizar o acesso da empresa: ${accessUpdateError?.message || "registro ausente."}${rollbackError ? ` A restauração do vínculo também falhou: ${rollbackError.message}` : ""}`);
       }
@@ -355,7 +470,7 @@ export async function PATCH(request: NextRequest) {
           .from("profiles")
           .update({ empresa_id: company.id })
           .eq("id", linkedUserId)
-          .eq("tipo", "empresa")
+          .in("tipo", ["empresa", "empresa_consultoria"])
           .select("id")
           .maybeSingle();
         if (profileRestoreError || !restoredProfile) {
@@ -381,9 +496,9 @@ export async function PATCH(request: NextRequest) {
 
     const { data: companyProfiles, error: profilesError } = await admin
       .from("profiles")
-      .select("id")
+      .select("id, tipo")
       .eq("empresa_id", company.id)
-      .eq("tipo", "empresa");
+      .in("tipo", ["empresa", "empresa_consultoria"]);
     if (profilesError) throw new Error(`Não foi possível consultar os acessos da empresa: ${profilesError.message}`);
 
     const candidateUserIds = new Set([
@@ -391,6 +506,7 @@ export async function PATCH(request: NextRequest) {
       ...(companyProfiles || []).map(profile => profile.id),
     ]);
     let linkedUser: { id: string; email?: string } | null = null;
+    let linkedProfileType: "empresa" | "empresa_consultoria" = "empresa";
     const staleProfileIds: string[] = [];
     for (const userId of Array.from(candidateUserIds)) {
       const { data: profile, error: profileError } = await admin
@@ -399,7 +515,8 @@ export async function PATCH(request: NextRequest) {
         .eq("id", userId)
         .maybeSingle();
       if (profileError) throw new Error(`Não foi possível consultar o perfil vinculado: ${profileError.message}`);
-      if (profile && (profile.tipo !== "empresa" || (profile.empresa_id && profile.empresa_id !== company.id))) continue;
+      if (profile && ((profile.tipo !== "empresa" && profile.tipo !== "empresa_consultoria") || (profile.empresa_id && profile.empresa_id !== company.id))) continue;
+      if (profile?.tipo === "empresa_consultoria") linkedProfileType = "empresa_consultoria";
 
       const { data: authData, error: authLookupError } = await admin.auth.admin.getUserById(userId);
       if (authLookupError) {
@@ -411,6 +528,9 @@ export async function PATCH(request: NextRequest) {
       }
       if (authData.user) {
         linkedUser = authData.user;
+        if (authData.user.user_metadata?.tipo === "empresa_consultoria") {
+          linkedProfileType = "empresa_consultoria";
+        }
         break;
       }
     }
@@ -448,7 +568,7 @@ export async function PATCH(request: NextRequest) {
         email: validated.value.email,
         password: body.senha,
         email_confirm: true,
-        user_metadata: { nome: validated.value.responsavel || validated.value.nome, empresa_id: company.id },
+        user_metadata: { nome: validated.value.responsavel || validated.value.nome, empresa_id: company.id, tipo: linkedProfileType },
       });
       if (authError || !authData.user) throw new Error(`Não foi possível recriar a conta Auth da empresa: ${authError?.message || "usuário ausente."}`);
       linkedUserId = authData.user.id;
@@ -460,7 +580,7 @@ export async function PATCH(request: NextRequest) {
         id: linkedUserId,
         email: validated.value.email,
         nome: validated.value.responsavel || validated.value.nome,
-        tipo: "empresa",
+        tipo: linkedProfileType,
         empresa_id: validated.value.status === "Ativa" ? company.id : null,
       }, { onConflict: "id" });
       if (profileUpdateError) {
@@ -512,7 +632,7 @@ export async function DELETE(request: NextRequest) {
       .from("profiles")
       .select("id")
       .eq("empresa_id", body.id)
-      .eq("tipo", "empresa");
+      .in("tipo", ["empresa", "empresa_consultoria"]);
     if (linkedProfilesError) throw new Error(`Não foi possível consultar os acessos vinculados: ${linkedProfilesError.message}`);
     const userIds = new Set((linkedProfiles || []).map(profile => profile.id));
     if (company.auth_user_id) userIds.add(company.auth_user_id);

@@ -38,7 +38,7 @@ function Login({ onEntrar, erroInicial }: { onEntrar: (profile: Profile) => void
         .single();
       if (profileError) throw new Error(`Não foi possível carregar o perfil: ${profileError.message}`);
       if (!profile) throw new Error("Perfil não encontrado para este usuário.");
-      if (profile.tipo === "empresa") {
+      if (profile.tipo === "empresa" || profile.tipo === "empresa_consultoria") {
         if (!profile.empresa_id) throw new Error("Esta conta está sem acesso a uma empresa. Verifique com o administrador.");
         const { data: company, error: companyError } = await supabase
           .from("empresas")
@@ -147,7 +147,7 @@ export default function Page() {
             .eq("id", data.session.user.id)
             .single();
           if (profileError) throw new Error(`Não foi possível carregar o perfil: ${profileError.message}`);
-          if (profile?.tipo === "empresa") {
+          if (profile?.tipo === "empresa" || profile?.tipo === "empresa_consultoria") {
             if (!profile.empresa_id) throw new Error("Esta conta está sem acesso a uma empresa. Verifique com o administrador.");
             const { data: company, error: companyError } = await supabase
               .from("empresas")
@@ -194,7 +194,7 @@ export default function Page() {
     return <main className="flex min-h-screen items-center justify-center bg-slate-100 p-6 font-bold text-slate-600">Carregando PREVIX...</main>;
   }
   if (!usuario) return <Login onEntrar={profile => { setErro(""); setUsuario(profile); }} erroInicial={erro} />;
-  if (usuario.tipo === "adm" || usuario.tipo === "empresa" || usuario.tipo === "autonomo") return <Dashboard usuario={usuario} onSair={sair} />;
+  if (usuario.tipo === "adm" || usuario.tipo === "empresa" || usuario.tipo === "empresa_consultoria" || usuario.tipo === "autonomo") return <Dashboard usuario={usuario} onSair={sair} />;
 
   return (
     <main className="flex min-h-screen items-center justify-center bg-slate-100 p-6">

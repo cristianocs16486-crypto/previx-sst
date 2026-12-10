@@ -2470,7 +2470,7 @@ export default function Dashboard({ usuario, onSair }: { usuario: Profile; onSai
   const titulo = categoria === "inicio"
     ? "Início"
     : categoria === "empresas"
-      ? "Empresas"
+      ? ehAutonomo ? "Meus clientes" : "Empresas"
       : CATEGORIAS.find(item => item.id === categoria)?.label || "";
   const termoEpi = entregaEpi.nome.trim().toLocaleLowerCase("pt-BR");
   const episSugeridos = CATALOGO_EPIS.filter(item => {
@@ -2527,13 +2527,14 @@ export default function Dashboard({ usuario, onSair }: { usuario: Profile; onSai
         </div>
         <nav className="flex-1 space-y-1 overflow-y-auto">
           <button onClick={() => setCategoria("inicio")} className={`w-full rounded-xl px-3 py-2.5 text-left text-sm font-bold transition ${categoria === "inicio" ? "bg-gradient-to-r from-emerald-500 to-teal-600 text-white shadow-md shadow-emerald-950/20" : "text-slate-300 hover:bg-white/10 hover:text-white"}`}>🏠 <span className="ml-2">Início</span></button>
+          {ehAutonomo && <button onClick={() => setCategoria("empresas")} className={`w-full rounded-xl px-3 py-2.5 text-left text-sm font-bold transition ${categoria === "empresas" ? "bg-gradient-to-r from-emerald-500 to-teal-600 text-white shadow-md shadow-emerald-950/20" : "text-slate-300 hover:bg-white/10 hover:text-white"}`}>🏢 <span className="ml-2">Meus clientes</span></button>}
           {categoriasVisiveis.map(item => (
             <button key={item.id} onClick={() => setCategoria(item.id)} className={`w-full rounded-xl px-3 py-2.5 text-left text-sm font-bold transition ${categoria === item.id ? "bg-gradient-to-r from-emerald-500 to-teal-600 text-white shadow-md shadow-emerald-950/20" : "text-slate-300 hover:bg-white/10 hover:text-white"}`}>
               {item.icone}<span className="ml-2">{item.label}</span>
             </button>
           ))}
           <button onClick={() => setCategoria("tecnico")} className={`w-full rounded-xl px-3 py-2.5 text-left text-sm font-bold transition ${categoria === "tecnico" ? "bg-gradient-to-r from-emerald-500 to-teal-600 text-white shadow-md shadow-emerald-950/20" : "text-slate-300 hover:bg-white/10 hover:text-white"}`}>🧑‍🔧 <span className="ml-2">Responsável técnico</span></button>
-          {(ehAdm || ehAutonomo) && <button onClick={() => setCategoria("empresas")} className={`w-full rounded-xl px-3 py-2.5 text-left text-sm font-bold transition ${categoria === "empresas" ? "bg-gradient-to-r from-emerald-500 to-teal-600 text-white shadow-md shadow-emerald-950/20" : "text-slate-300 hover:bg-white/10 hover:text-white"}`}>🏢 <span className="ml-2">{ehAutonomo ? "Empresas atendidas" : "Empresas"}</span></button>}
+          {ehAdm && <button onClick={() => setCategoria("empresas")} className={`w-full rounded-xl px-3 py-2.5 text-left text-sm font-bold transition ${categoria === "empresas" ? "bg-gradient-to-r from-emerald-500 to-teal-600 text-white shadow-md shadow-emerald-950/20" : "text-slate-300 hover:bg-white/10 hover:text-white"}`}>🏢 <span className="ml-2">Empresas</span></button>}
         </nav>
         <button onClick={sairComSeguranca} className="mt-4 rounded-xl px-3 py-3 text-left text-sm font-bold text-red-200 transition hover:bg-red-500/15 hover:text-red-100">↪ <span className="ml-2">Sair</span></button>
       </aside>
@@ -2640,11 +2641,12 @@ export default function Dashboard({ usuario, onSair }: { usuario: Profile; onSai
 
         <nav className="sticky top-[57px] z-[9] flex gap-1 overflow-x-auto border-b border-emerald-200 bg-emerald-50/95 p-2 shadow-sm md:hidden">
           <button onClick={() => setCategoria("inicio")} className={`shrink-0 rounded-lg px-3 py-2 text-xs font-bold ${categoria === "inicio" ? "bg-gradient-to-r from-emerald-500 to-teal-600 text-white shadow-sm" : "text-slate-600 hover:bg-emerald-100"}`}>🏠 Início</button>
+          {ehAutonomo && <button onClick={() => setCategoria("empresas")} className={`shrink-0 rounded-lg px-3 py-2 text-xs font-bold ${categoria === "empresas" ? "bg-gradient-to-r from-emerald-500 to-teal-600 text-white shadow-sm" : "text-slate-600 hover:bg-emerald-100"}`}>🏢 Meus clientes</button>}
           {categoriasVisiveis.map(item => (
             <button key={item.id} onClick={() => setCategoria(item.id)} className={`shrink-0 rounded-lg px-3 py-2 text-xs font-bold ${categoria === item.id ? "bg-gradient-to-r from-emerald-500 to-teal-600 text-white shadow-sm" : "text-slate-600 hover:bg-emerald-100"}`}>{item.icone} {item.label}</button>
           ))}
           <button onClick={() => setCategoria("tecnico")} className={`shrink-0 rounded-lg px-3 py-2 text-xs font-bold ${categoria === "tecnico" ? "bg-gradient-to-r from-emerald-500 to-teal-600 text-white shadow-sm" : "text-slate-600 hover:bg-emerald-100"}`}>🧑‍🔧 Técnico</button>
-          {(ehAdm || ehAutonomo) && <button onClick={() => setCategoria("empresas")} className={`shrink-0 rounded-lg px-3 py-2 text-xs font-bold ${categoria === "empresas" ? "bg-gradient-to-r from-emerald-500 to-teal-600 text-white shadow-sm" : "text-slate-600 hover:bg-emerald-100"}`}>🏢 {ehAutonomo ? "Empresas atendidas" : "Empresas"}</button>}
+          {ehAdm && <button onClick={() => setCategoria("empresas")} className={`shrink-0 rounded-lg px-3 py-2 text-xs font-bold ${categoria === "empresas" ? "bg-gradient-to-r from-emerald-500 to-teal-600 text-white shadow-sm" : "text-slate-600 hover:bg-emerald-100"}`}>🏢 Empresas</button>}
         </nav>
 
         <main className="mx-auto max-w-7xl p-4 md:p-8">
@@ -2733,6 +2735,17 @@ export default function Dashboard({ usuario, onSair }: { usuario: Profile; onSai
                 <h1 className="mt-2 text-3xl font-black">Olá, {usuario.nome || "bem-vindo(a)"}! 👋</h1>
                 <p className="mt-2 font-medium text-slate-600">{empresaAtual?.nome || ""}</p>
               </section>
+              {ehAutonomo && (
+                <section className="mt-5 flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-teal-200 bg-gradient-to-r from-teal-50 via-emerald-50 to-lime-50 p-5 shadow-sm">
+                  <div>
+                    <h2 className="font-black">Gerencie seus clientes</h2>
+                    <p className="mt-1 text-sm text-slate-600">Cadastre empresas e crie um login e senha para cada cliente.</p>
+                  </div>
+                  <button type="button" onClick={() => setCategoria("empresas")} className="rounded-xl bg-gradient-to-r from-teal-600 to-blue-600 px-5 py-3 text-sm font-bold text-white shadow-sm hover:from-teal-700 hover:to-blue-700">
+                    Cadastrar meus clientes
+                  </button>
+                </section>
+              )}
               {carregandoRegistros ? <p className="py-8 text-center font-bold text-slate-500">Carregando dados...</p> : (
                 <>
                   <section className="mt-5 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
@@ -2821,59 +2834,6 @@ export default function Dashboard({ usuario, onSair }: { usuario: Profile; onSai
                         <input type="tel" value={empresaForm.telefone} onChange={event => setEmpresaForm(atual => ({ ...atual, telefone: event.target.value }))} className={`${INPUT_CLASS} mt-1`} />
                       </label>
                     </>
-                  ) : ehAutonomo ? (
-                    <section>
-                      <div className="mb-5">
-                        <h1 className="text-2xl font-black">Empresas atendidas</h1>
-                        <p className="mt-1 text-sm text-slate-500">Cadastre seus clientes e gere um acesso individual para cada empresa.</p>
-                      </div>
-                      <form onSubmit={salvarEmpresaConsultoria} className="mb-5 grid gap-3 rounded-2xl border border-emerald-200 bg-gradient-to-br from-emerald-50 via-teal-50 to-lime-50 p-5 shadow-sm sm:grid-cols-2">
-                        <label className="text-xs font-bold text-slate-600 sm:col-span-2">Nome da empresa *
-                          <input required maxLength={160} value={empresaClienteForm.nome} onChange={event => setEmpresaClienteForm(atual => ({ ...atual, nome: event.target.value }))} className={`${INPUT_CLASS} mt-1`} />
-                        </label>
-                        <label className="text-xs font-bold text-slate-600">CNPJ
-                          <input value={empresaClienteForm.cnpj} onChange={event => setEmpresaClienteForm(atual => ({ ...atual, cnpj: event.target.value }))} placeholder="00.000.000/0001-00" className={`${INPUT_CLASS} mt-1`} />
-                        </label>
-                        <label className="text-xs font-bold text-slate-600">Responsável
-                          <input value={empresaClienteForm.responsavel} onChange={event => setEmpresaClienteForm(atual => ({ ...atual, responsavel: event.target.value }))} className={`${INPUT_CLASS} mt-1`} />
-                        </label>
-                        <label className="text-xs font-bold text-slate-600">Telefone
-                          <input type="tel" value={empresaClienteForm.telefone} onChange={event => setEmpresaClienteForm(atual => ({ ...atual, telefone: event.target.value }))} className={`${INPUT_CLASS} mt-1`} />
-                        </label>
-                        <label className="text-xs font-bold text-slate-600">E-mail de acesso / usuário *
-                          <input required type="email" autoComplete="email" value={empresaClienteForm.email} onChange={event => setEmpresaClienteForm(atual => ({ ...atual, email: event.target.value }))} className={`${INPUT_CLASS} mt-1`} />
-                        </label>
-                        <label className="text-xs font-bold text-slate-600">Senha inicial *
-                          <span className="mt-1 flex gap-2">
-                            <input required minLength={6} type={empresaSenhaVisivel ? "text" : "password"} autoComplete="new-password" value={empresaClienteForm.senha} onChange={event => setEmpresaClienteForm(atual => ({ ...atual, senha: event.target.value }))} className={INPUT_CLASS} />
-                            <button type="button" onClick={() => setEmpresaSenhaVisivel(visivel => !visivel)} className="shrink-0 rounded-xl border border-slate-200 px-3 text-sm font-bold text-slate-700">{empresaSenhaVisivel ? "Ocultar" : "Mostrar"}</button>
-                          </span>
-                        </label>
-                        <div className="flex items-end">
-                          <button type="button" onClick={() => setEmpresaClienteForm(atual => ({ ...atual, senha: gerarSenhaAleatoria() }))} className="rounded-xl bg-sky-50 px-4 py-2.5 text-sm font-bold text-blue-700 hover:bg-sky-100">Gerar senha segura</button>
-                        </div>
-                        <p className="text-xs text-slate-500 sm:col-span-2">O acesso da empresa será limitado a funcionários e entregas de EPI. Os demais dados e documentos ficam disponíveis somente para consulta.</p>
-                        <div className="sm:col-span-2">
-                          <button type="submit" disabled={!estaOnline || salvandoEmpresa} className="rounded-xl bg-gradient-to-r from-teal-600 to-blue-600 px-5 py-3 font-bold text-white disabled:opacity-60">{salvandoEmpresa ? "Cadastrando..." : "Cadastrar empresa e gerar acesso"}</button>
-                        </div>
-                      </form>
-                      {mensagemEmpresa && <p role="status" className="mb-3 rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-900">{mensagemEmpresa}</p>}
-                      <div className="space-y-3">
-                        {empresas.map(empresa => (
-                          <article key={empresa.id} className={`rounded-2xl border bg-gradient-to-br from-emerald-50 via-teal-50 to-lime-50 p-5 shadow-sm ${empresaAtual?.id === empresa.id ? "border-emerald-600 ring-2 ring-emerald-100" : "border-emerald-200"}`}>
-                            <div className="flex flex-wrap items-start justify-between gap-3">
-                              <div>
-                                <h2 className="font-black">{empresa.nome}</h2>
-                                <p className="mt-1 text-sm text-slate-600">CNPJ: {empresa.cnpj || "—"} · Responsável: {empresa.responsavel || "—"}</p>
-                                <p className="mt-1 text-sm text-slate-600">Usuário de acesso: {empresa.email || "—"} · Telefone: {empresa.telefone || "—"}</p>
-                              </div>
-                              <span className={`rounded-full px-3 py-1 text-xs font-black ${empresa.status === "Inativa" ? "bg-red-100 text-red-700" : "bg-green-100 text-green-700"}`}>{empresa.status === "Inativa" ? "Acesso bloqueado pelo administrador" : "Acesso ativo"}</span>
-                            </div>
-                          </article>
-                        ))}
-                        {empresas.length === 0 && <p className="rounded-xl border border-emerald-200 bg-emerald-50 p-6 text-center text-sm text-slate-600">Você ainda não cadastrou empresas atendidas.</p>}
-                      </div>
-                    </section>
                   ) : (
                     <div className="rounded-xl border border-teal-200 bg-white/70 p-3 sm:col-span-2">
                       <p className="text-xs font-bold text-slate-700">Clientes atendidos *</p>
@@ -2993,6 +2953,60 @@ export default function Dashboard({ usuario, onSair }: { usuario: Profile; onSai
                     </form>
                   </div>
                 )}
+              </section>
+            ) : ehAutonomo ? (
+              <section>
+                <div className="mb-5">
+                  <p className="text-xs font-bold uppercase tracking-wider text-teal-700">GESTÃO DA CONSULTORIA</p>
+                  <h1 className="mt-1 text-2xl font-black">Meus clientes</h1>
+                  <p className="mt-1 text-sm text-slate-500">Cadastre cada empresa atendida e crie um login e senha para ela.</p>
+                </div>
+                <form onSubmit={salvarEmpresaConsultoria} className="mb-5 grid gap-3 rounded-2xl border border-emerald-200 bg-gradient-to-br from-emerald-50 via-teal-50 to-lime-50 p-5 shadow-sm sm:grid-cols-2">
+                  <label className="text-xs font-bold text-slate-600 sm:col-span-2">Nome da empresa *
+                    <input required maxLength={160} value={empresaClienteForm.nome} onChange={event => setEmpresaClienteForm(atual => ({ ...atual, nome: event.target.value }))} className={`${INPUT_CLASS} mt-1`} />
+                  </label>
+                  <label className="text-xs font-bold text-slate-600">CNPJ
+                    <input value={empresaClienteForm.cnpj} onChange={event => setEmpresaClienteForm(atual => ({ ...atual, cnpj: event.target.value }))} placeholder="00.000.000/0001-00" className={`${INPUT_CLASS} mt-1`} />
+                  </label>
+                  <label className="text-xs font-bold text-slate-600">Responsável
+                    <input value={empresaClienteForm.responsavel} onChange={event => setEmpresaClienteForm(atual => ({ ...atual, responsavel: event.target.value }))} className={`${INPUT_CLASS} mt-1`} />
+                  </label>
+                  <label className="text-xs font-bold text-slate-600">Telefone
+                    <input type="tel" value={empresaClienteForm.telefone} onChange={event => setEmpresaClienteForm(atual => ({ ...atual, telefone: event.target.value }))} className={`${INPUT_CLASS} mt-1`} />
+                  </label>
+                  <label className="text-xs font-bold text-slate-600">Login (e-mail de acesso) *
+                    <input required type="email" autoComplete="email" value={empresaClienteForm.email} onChange={event => setEmpresaClienteForm(atual => ({ ...atual, email: event.target.value }))} className={`${INPUT_CLASS} mt-1`} />
+                  </label>
+                  <label className="text-xs font-bold text-slate-600">Senha inicial *
+                    <span className="mt-1 flex gap-2">
+                      <input required minLength={6} type={empresaSenhaVisivel ? "text" : "password"} autoComplete="new-password" value={empresaClienteForm.senha} onChange={event => setEmpresaClienteForm(atual => ({ ...atual, senha: event.target.value }))} className={INPUT_CLASS} />
+                      <button type="button" onClick={() => setEmpresaSenhaVisivel(visivel => !visivel)} className="shrink-0 rounded-xl border border-slate-200 px-3 text-sm font-bold text-slate-700">{empresaSenhaVisivel ? "Ocultar" : "Mostrar"}</button>
+                    </span>
+                  </label>
+                  <div className="flex items-end">
+                    <button type="button" onClick={() => setEmpresaClienteForm(atual => ({ ...atual, senha: gerarSenhaAleatoria() }))} className="rounded-xl bg-sky-50 px-4 py-2.5 text-sm font-bold text-blue-700 hover:bg-sky-100">Gerar senha segura</button>
+                  </div>
+                  <p className="text-xs text-slate-500 sm:col-span-2">O cliente poderá cadastrar funcionários e registrar entregas de EPI. Os demais dados e documentos ficam disponíveis somente para consulta.</p>
+                  <div className="sm:col-span-2">
+                    <button type="submit" disabled={!estaOnline || salvandoEmpresa} className="rounded-xl bg-gradient-to-r from-teal-600 to-blue-600 px-5 py-3 font-bold text-white disabled:opacity-60">{salvandoEmpresa ? "Cadastrando..." : "Cadastrar cliente e gerar acesso"}</button>
+                  </div>
+                </form>
+                {mensagemEmpresa && <p role="status" className="mb-3 rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-900">{mensagemEmpresa}</p>}
+                <div className="space-y-3">
+                  {empresas.map(empresa => (
+                    <article key={empresa.id} className={`rounded-2xl border bg-gradient-to-br from-emerald-50 via-teal-50 to-lime-50 p-5 shadow-sm ${empresaAtual?.id === empresa.id ? "border-emerald-600 ring-2 ring-emerald-100" : "border-emerald-200"}`}>
+                      <div className="flex flex-wrap items-start justify-between gap-3">
+                        <div>
+                          <h2 className="font-black">{empresa.nome}</h2>
+                          <p className="mt-1 text-sm text-slate-600">CNPJ: {empresa.cnpj || "—"} · Responsável: {empresa.responsavel || "—"}</p>
+                          <p className="mt-1 text-sm text-slate-600">Login: {empresa.email || "—"} · Telefone: {empresa.telefone || "—"}</p>
+                        </div>
+                        <span className={`rounded-full px-3 py-1 text-xs font-black ${empresa.status === "Inativa" ? "bg-red-100 text-red-700" : "bg-green-100 text-green-700"}`}>{empresa.status === "Inativa" ? "Acesso bloqueado pelo administrador" : "Acesso ativo"}</span>
+                      </div>
+                    </article>
+                  ))}
+                  {empresas.length === 0 && <p className="rounded-xl border border-emerald-200 bg-emerald-50 p-6 text-center text-sm text-slate-600">Você ainda não cadastrou clientes.</p>}
+                </div>
               </section>
             ) : (
               <p className="rounded-xl border border-emerald-200 bg-emerald-50 p-6 text-center text-sm text-slate-600">Esta área é exclusiva para administradores.</p>

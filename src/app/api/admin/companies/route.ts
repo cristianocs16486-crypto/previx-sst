@@ -324,6 +324,21 @@ async function cadastrarEmpresaConsultoria(
   return NextResponse.json({ company }, { status: 201 });
 }
 
+export async function GET(request: NextRequest) {
+  try {
+    const admin = await getAdminClient(request);
+    const { data: autonomos, error } = await admin
+      .from("profiles")
+      .select("id, email, nome, tipo")
+      .eq("tipo", "autonomo")
+      .order("nome");
+    if (error) throw new Error(`Não foi possível carregar os perfis autônomos: ${error.message}`);
+    return NextResponse.json({ autonomos: autonomos || [] });
+  } catch (error) {
+    return errorResponse(error);
+  }
+}
+
 export async function POST(request: NextRequest) {
   try {
     const context = await getRequestContext(request);

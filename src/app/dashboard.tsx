@@ -92,6 +92,13 @@ function isEmpresa(value: unknown): value is Empresa {
   return isRecord(value) && typeof value.id === "string" && typeof value.nome === "string";
 }
 
+function isAutonomoProfile(value: unknown): value is Profile {
+  return isRecord(value)
+    && typeof value.id === "string"
+    && typeof value.email === "string"
+    && value.tipo === "autonomo";
+}
+
 async function lerRespostaApi(response: Response): Promise<Record<string, unknown>> {
   let payload: unknown;
   try {
@@ -634,6 +641,10 @@ export default function Dashboard({ usuario, onSair }: { usuario: Profile; onSai
   const categoriasVisiveis = CATEGORIAS.filter(item => item.id !== "tecnico" && (ehAdm || item.id !== "financeiro"));
   const [empresas, setEmpresas] = useState<Empresa[]>([]);
   const [empresaAtual, setEmpresaAtual] = useState<Empresa | null>(null);
+  const [autonomos, setAutonomos] = useState<Profile[]>([]);
+  const [carregandoAutonomos, setCarregandoAutonomos] = useState(false);
+  const [erroAutonomos, setErroAutonomos] = useState("");
+  const [autonomoSelecionado, setAutonomoSelecionado] = useState<Profile | null>(null);
   const [empresaForm, setEmpresaForm] = useState({ nome: "", cnpj: "", responsavel: "", telefone: "", email: "", login: "", senha: "", status: "Ativa" });
   const [empresaClienteForm, setEmpresaClienteForm] = useState({ nome: "", cnpj: "", responsavel: "", telefone: "", email: "", senha: "" });
   const [tipoCadastroEmpresa, setTipoCadastroEmpresa] = useState<"empresa" | "autonomo">("empresa");
@@ -778,7 +789,32 @@ export default function Dashboard({ usuario, onSair }: { usuario: Profile; onSai
     setCarregandoEmpresas(false);
   }, [ehAdm, ehAutonomo, usuario.empresa_id, usuario.id]);
 
+  const carregarAutonomos = useCallback(async () => {
+    if (!ehAdm) return;
+    setCarregandoAutonomos(true);
+    setErroAutonomos("");
+    try {
+      const { data: sessionData, error: sessionError } = await supabase.auth.getSession();
+      if (sessionError || !sessionData.session) {
+        throw new Error(`Não foi possível validar a sessão administrativa: ${sessionError?.message || "sessão ausente."}`);
+      }
+      const response = await fetch("/api/admin/companies", {
+        headers: { Authorization: `Bearer ${sessionData.session.access_token}` },
+      });
+      const result = await lerRespostaApi(response);
+      if (!Array.isArray(result.autonomos) || !result.autonomos.every(isAutonomoProfile)) {
+        throw new Error("A API retornou uma lista inválida de profissionais autônomos.");
+      }
+      setAutonomos(result.autonomos);
+    } catch (error) {
+      setErroAutonomos(`Não foi possível carregar os perfis autônomos: ${error instanceof Error ? error.message : "falha inesperada."}`);
+    } finally {
+      setCarregandoAutonomos(false);
+    }
+  }, [ehAdm]);
+
   useEffect(() => { void carregarEmpresas(); }, [carregarEmpresas]);
+  useEffect(() => { void carregarAutonomos(); }, [carregarAutonomos]);
   useEffect(() => {
     if (!ehAutonomo || carregandoEmpresas) return;
     let active = true;
@@ -2018,6 +2054,7 @@ export default function Dashboard({ usuario, onSair }: { usuario: Profile; onSai
           senha: empresaForm.senha,
         });
         setMensagemEmpresa(`Profissional autônomo "${result.autonomo.nome}" cadastrado. Copie os dados de acesso antes de fechar este aviso.`);
+        await carregarAutonomos();
         cancelarEdicaoEmpresa();
         return;
       }
@@ -2608,15 +2645,32 @@ export default function Dashboard({ usuario, onSair }: { usuario: Profile; onSai
               </div>
               {ehAdm && (
                 <label className="flex items-center gap-2 text-xs font-bold text-slate-500">
-                  Empresa
+                  Empresa / perfil
                   <select
                     value={empresaAtual?.id || ""}
-                    onChange={event => selecionarEmpresa(event.target.value)}
-                    disabled={!estaOnline || carregandoEmpresas || empresas.length === 0}
+                    onChange={event => {
+                      const value = event.target.value;
+                      if (value.startsWith("autonomo:")) {
+                        const profile = autonomos.find(item => item.id === value.slice("autonomo:".length));
+                        if (profile) setAutonomoSelecionado(profile);
+                        return;
+                      }
+                      selecionarEmpresa(value);
+                    }}
+                    disabled={!estaOnline || carregandoEmpresas || carregandoAutonomos || (empresas.length === 0 && autonomos.length === 0)}
                     className="max-w-48 rounded-lg border border-slate-200 bg-white px-2 py-2 text-sm text-slate-800"
                   >
-                    {empresas.length === 0 && <option value="">Nenhuma cadastrada</option>}
-                    {empresas.map(empresa => <option key={empresa.id} value={empresa.id}>{empresa.nome}</option>)}
+                    {!empresaAtual && <option value="" disabled>{empresas.length === 0 && autonomos.length === 0 ? "Nenhum perfil cadastrado" : "Selecione um perfil"}</option>}
+                    {empresas.length > 0 && (
+                      <optgroup label="Empresas">
+                        {empresas.map(empresa => <option key={empresa.id} value={empresa.id}>{empresa.nome}</option>)}
+                      </optgroup>
+                    )}
+                    {autonomos.length > 0 && (
+                      <optgroup label="Perfis autônomos">
+                        {autonomos.map(profile => <option key={profile.id} value={`autonomo:${profile.id}`}>{profile.nome || profile.email}</option>)}
+                      </optgroup>
+                    )}
                   </select>
                 </label>
               )}
@@ -2654,6 +2708,31 @@ export default function Dashboard({ usuario, onSair }: { usuario: Profile; onSai
         </nav>
 
         <main className="mx-auto max-w-7xl p-4 md:p-8">
+          {autonomoSelecionado && (
+            <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4" role="dialog" aria-modal="true" aria-labelledby="titulo-perfil-autonomo">
+              <section className="w-full max-w-md rounded-2xl border border-emerald-200 bg-white p-6 shadow-2xl">
+                <p className="text-xs font-bold uppercase tracking-wider text-teal-700">Perfil cadastrado</p>
+                <h2 id="titulo-perfil-autonomo" className="mt-1 text-xl font-black text-slate-900">Profissional autônomo</h2>
+                <dl className="mt-4 space-y-3 text-sm">
+                  <div>
+                    <dt className="font-bold text-slate-500">Nome</dt>
+                    <dd className="text-slate-900">{autonomoSelecionado.nome || "—"}</dd>
+                  </div>
+                  <div>
+                    <dt className="font-bold text-slate-500">E-mail de acesso</dt>
+                    <dd className="text-slate-900">{autonomoSelecionado.email}</dd>
+                  </div>
+                  <div>
+                    <dt className="font-bold text-slate-500">Empresa atualmente selecionada</dt>
+                    <dd className="text-slate-900">{empresaAtual?.nome || "Nenhuma"}</dd>
+                  </div>
+                </dl>
+                <div className="mt-6 flex justify-end">
+                  <button type="button" onClick={() => setAutonomoSelecionado(null)} className="rounded-xl bg-teal-700 px-4 py-2.5 text-sm font-bold text-white hover:bg-teal-800">Fechar</button>
+                </div>
+              </section>
+            </div>
+          )}
           {!estaOnline && (
             <div role="status" aria-live="polite" className="mb-4 rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950">
               <strong>Sem conexão com a internet.</strong>{" "}
@@ -2684,6 +2763,7 @@ export default function Dashboard({ usuario, onSair }: { usuario: Profile; onSai
             </section>
           )}
           {erro && <div role="alert" className="mb-4 rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-800">{erro}</div>}
+          {erroAutonomos && <div role="alert" className="mb-4 rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-800">{erroAutonomos}</div>}
           {mensagem && <div role="status" className="mb-4 rounded-xl border border-green-200 bg-green-50 p-3 text-sm text-green-800">{mensagem}</div>}
           {pinGerado && (
             <section role="status" className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-300 bg-amber-50 p-4 text-amber-950">
